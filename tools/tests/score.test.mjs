@@ -136,7 +136,7 @@ try {
 
   // 7. a different song without JSON: score removed
   const other = await evaluate(`
-    toKeyboardPage(); addNumber(1); addNumber(2); await submitInput(); await new Promise(r => setTimeout(r, 400));
+    toKeyboardPage(); addNumber(1); addNumber(7); addNumber(0); await submitInput(); await new Promise(r => setTimeout(r, 400));
     return { score: !!document.getElementById('song-score'), imgs: document.querySelectorAll('#book-song img').length };`);
   check('other song: no score', !other.score && other.imgs >= 1, other);
 

@@ -119,7 +119,7 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   `tools/build_jianpu.mjs` turns the songs listed in `tools/jianpu_headers.json` (key, time, tempo,
   checked by eye) into JSON without overwriting existing files (`jianpu_fixes.json`: book misprints). Low/high octave dots are not
   covered by its checks. D.S. and key changes are not supported (leave those songs out). Triplets, repeats, endings and D.C.
-  are written in the editors' syntax (SPEC.md §4.3). `jianpu_fixes.json` also holds slurs the
+  are written in the editors' syntax (SPEC.md §4.3). Double dots (`..`) are not supported either: write `1'. ~ 1'__`. `jianpu_fixes.json` also holds slurs the
   book leaves out inside triplets; `checkedByEye` in `build_jianpu.mjs` lists songs whose
   lyrics text can't confirm the note count. Books X and L have no lyrics text at all: their titles
   are in `tools/jianpu_titles.json`, only the first page of a song is read (`-1`, `-2` are the

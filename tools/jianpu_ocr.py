@@ -201,6 +201,10 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         if b.w <= 7 and 17 <= b.h <= 21 and -2 <= b.y0 <= 1 and 17 <= b.y1 <= 21:
             b.y0 = b.y1 - 15
             b.h = 15
+        # any high digit whose dot has run into the end of an arc
+        elif 8 <= b.w <= 11 and 18 <= b.h <= 20 and -1 <= b.y0 <= 1 and 18 <= b.y1 <= 20:
+            b.y0 = b.y1 - 15
+            b.h = 15
 
     notes, bars, dashes, lines, dots, arcs, threes, sharps, other = [], [], [], [], [], [], [], [], []
     for b in row:
@@ -245,7 +249,7 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
     out = []
     for b in notes:
         d, score, margin = glyphs.read(patch(dark, b.x0, b.y1 + top, b.w))
-        if score < 0.7 and b.x0 <= 54 and any(c.x0 > b.x0 + 8 for c in notes):
+        if score < 0.75 and b.x0 <= 54 and any(c.x0 > b.x0 + 8 for c in notes):
             continue                # a stroke of a label such as 副)
         if score < 0.8 or margin < 0.05:
             problems.append('%s x%d: 數字不確定（%s，%.2f）' % (where, b.x0, d, score))
@@ -256,6 +260,10 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         out.append(n)
     if not out:
         return None
+    first_x = min(n['x0'] for n in out)     # what stands before it is a label, 副) or 1-4
+    other = [b for b in other if b.x1 > first_x or b.x0 > 60]
+    dots = [b for b in dots if b.x1 > first_x or b.x0 > 60 or
+            any(0 < abs(r.cx - b.cx) < 9 for r in bars)]
 
     def nearest(x, limit, pool=out):
         c = min(pool, key=lambda n: abs(n['x'] - x), default=None)
@@ -458,9 +466,21 @@ def read_song(path, glyphs):
         r = read_row(dark, bs, top, glyphs, problems, '第%d行' % (i + 1))
         if r:
             rows.append(r)
+    imply_bars(rows)
     number_endings(rows)
     resolve_slurs(rows, problems)
     return rows, problems
+
+
+def imply_bars(rows):
+    """Many songs leave out the barline at the end of a printed line. Where the measures on
+    both sides of the line end are full by themselves, there is one."""
+    beats = guess_beats(rows)
+    for r, s in zip(rows, rows[1:]):
+        full = [abs(sum(n['dur'] for n in m) + m[0].get('lead', 0) - beats) < 0.02
+                for m in (r['measures'][-1], s['measures'][0])]
+        if not r['closed'] and not s['opening'] and all(full):
+            r['closed'], r['seps'][-1] = True, '|'
 
 
 def number_endings(rows):
