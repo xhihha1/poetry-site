@@ -130,6 +130,24 @@ var songScore = (function () {
     return !!(song && typeof song.source === 'string' && /^\s*w\d*\s*[:：]/im.test(song.source));
   }
 
+  // A copy of `song` with lyric lines made from lyrics imported on this device
+  // ([[label, text], ...], chorus labelled 副歌), or null when the song already has its
+  // own or when the characters don't fit the notes one to one.
+  function withLyrics(song, stanzas) {
+    if (!song || typeof song.source !== 'string' || !stanzas || hasLyrics(song)) return null;
+    var isChorus = function (s) { return s[0] === '副歌'; };
+    var chorus = stanzas.filter(isChorus)[0];
+    var verses = stanzas.filter(function (s) { return !isChorus(s); }).map(function (s) { return s[1]; });
+    if (!verses.length) return null;
+    var size = splitLyric(verses[0]).length;
+    if (verses.some(function (v) { return splitLyric(v).length !== size; })) return null;
+    if (chorus) verses[0] += chorus[1];
+    if (splitLyric(verses[0]).length !== parse(song.source).slots.length) return null;
+    return Object.assign({}, song, {
+      source: song.source + '\n' + verses.map(function (v, i) { return 'w' + (i + 1) + ': ' + v; }).join('\n') + '\n'
+    });
+  }
+
   // syllable for (verse, slot), and whether it was borrowed from verse 1
   function syllable(score, v, slot) {
     var own = score.verses[v] || [];
@@ -179,7 +197,7 @@ var songScore = (function () {
     }
     var hint = document.createElement('span');
     hint.className = 'sc-hint';
-    hint.textContent = '點歌詞或音符可從那裡開始';
+    hint.textContent = score.verses.length ? '點歌詞或音符可從那裡開始' : '點音符可從那裡開始';
     bar.appendChild(hint);
     container.appendChild(bar);
 
@@ -306,7 +324,7 @@ var songScore = (function () {
     selectVerse(0);
   }
 
-  return { parse: parse, hasLyrics: hasLyrics, render: render };
+  return { parse: parse, hasLyrics: hasLyrics, withLyrics: withLyrics, render: render };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = songScore;

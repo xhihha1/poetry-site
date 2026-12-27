@@ -68,7 +68,7 @@ try {
   const sw = await evaluate(`
     await navigator.serviceWorker.ready;
     for (let i = 0; i < 40 && !navigator.serviceWorker.controller; i++) await new Promise(r => setTimeout(r, 100));
-    const keys = await caches.open('shell-v2').then(c => c.keys());
+    const keys = await caches.open('shell-v3').then(c => c.keys());
     return { controller: !!navigator.serviceWorker.controller, shell: keys.length };`);
   check('worker controls page and shell cached', sw.controller && sw.shell >= 20, sw);
 
@@ -134,7 +134,7 @@ try {
     toKeyboardPage(); addNumber(5); await submitInput();
     const miss = document.querySelector('#book-song .song-missing')?.textContent || null;
     return { title, tabs, covers: covers.filter(Boolean).length + '/' + covers.length, x, d, miss };`);
-  check('index.html opens offline', offline.title === '詩歌' && offline.tabs === 4, offline.title);
+  check('index.html opens offline', offline.title === '詩歌' && offline.tabs === 5, offline.title);
   check('book covers load offline', offline.covers === '6/6', offline.covers);
   check('downloaded song shows offline', offline.x.length >= 1 && offline.x.every((i) => i.ok), offline.x);
   check('viewed song shows offline', offline.d.includes('/shi_ge/D_178.webp'), offline.d);

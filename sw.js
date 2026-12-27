@@ -4,7 +4,9 @@
 // - Song images and 簡譜 JSON: served from any cache that has them. apps/offline.html
 //   fills one cache per book ("songs-D", ...); songs viewed online can also be kept
 //   in "songs-viewed" (toggle stored in the "offline-settings" cache).
-var SHELL_CACHE = 'shell-v2';
+// - Lyrics text the user imported lives in the "my-lyrics" cache; pages read it directly
+//   (script/lyricsStore.js), so nothing here touches it.
+var SHELL_CACHE = 'shell-v3';
 var VIEWED_CACHE = 'songs-viewed';
 var SETTINGS_CACHE = 'offline-settings';
 var SETTINGS_URL = new URL('./__offline-settings', self.registration.scope).href;
@@ -20,6 +22,10 @@ var SHELL = [
   './script/jianpuPlayer.js',
   './script/songScore.js',
   './style/songScore.css',
+  './script/songSearch.js',
+  './script/lyricsStore.js',
+  './style/lyrics.css',
+  './lyrics/search-index.json',
   './script/newTestament.js',
   './icons/images.png',
   './assets/cover/shi_ge.png',

@@ -27,6 +27,9 @@
   <script src="./script/jianpuPlayer.js"></script>
   <script src="./script/songScore.js"></script>
   <link href="./style/songScore.css" rel="stylesheet">
+  <script src="./script/songSearch.js"></script>
+  <script src="./script/lyricsStore.js"></script>
+  <link href="./style/lyrics.css" rel="stylesheet">
 
   <style>
   </style>
@@ -119,6 +122,15 @@
       </div>
     </div>
 
+    <div class="block-area" id="search-page">
+      <div class="search-inner">
+        <input type="search" id="searchField" placeholder="歌名或歌詞" aria-label="用歌名或歌詞搜尋" autocomplete="off" enterkeyhint="search">
+        <p id="search-info" role="status"></p>
+        <div id="search-results"></div>
+        <p class="search-note" id="search-note" hidden>想在歌譜下面看到歌詞文字？到 <a href="./apps/offline.html#lyrics">離線詩歌</a> 匯入歌詞檔。</p>
+      </div>
+    </div>
+
     <div class="block-area" id="book-song"></div>
 
     <div class="block-area" id="read-page">
@@ -145,6 +157,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="17" r="3"/><circle cx="17" cy="15" r="3"/><path d="M10 17V5l10-2v12"/></svg><span>歌譜</span></a></div>
     <div class="book-tab-item" id="selectPage"><a role="button" onclick="toKeyboardPage()">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="1.3"/><circle cx="12" cy="5" r="1.3"/><circle cx="18" cy="5" r="1.3"/><circle cx="6" cy="11" r="1.3"/><circle cx="12" cy="11" r="1.3"/><circle cx="18" cy="11" r="1.3"/><circle cx="6" cy="17" r="1.3"/><circle cx="12" cy="17" r="1.3"/><circle cx="18" cy="17" r="1.3"/><circle cx="12" cy="22" r="1.3"/></svg><span>歌號</span></a></div>
+    <div class="book-tab-item" id="selectSearch"><a role="button" onclick="toSearchPage()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg><span>搜尋</span></a></div>
     <div class="book-tab-item book-tab-menu"><a role="button" onclick="toggleMoreMenu(event)" aria-label="更多功能">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>更多</span></a></div>
   </div>
@@ -291,6 +305,7 @@
       var display = mode === 'bible' ? 'none' : '';
       document.getElementById('selectSong').style.display = display;
       document.getElementById('selectPage').style.display = display;
+      document.getElementById('selectSearch').style.display = display;
     }
 
     function setActiveTab (id) {
@@ -325,11 +340,11 @@
       return num > 0 ? { book: book, num: num } : null;
     }
 
-    function openSong (book, num) {
+    function openSong (book, num, words) {
       selectBook(book);
       document.getElementById('inputField').value = String(num);
       updateKeypad();
-      return submitInput();
+      return submitInput(words);
     }
 
     async function shareSong () {
@@ -426,6 +441,17 @@
       setPageUrl(currentSong);
     }
 
+    function toSearchPage () {
+      hideAllBlockAreas();
+      showElement('search-page');
+      setTabBarMode('hymn');
+      setActiveTab('selectSearch');
+      setPageUrl(null);
+      runSearch();
+      const field = document.getElementById('searchField');
+      if (!field.value) field.focus();
+    }
+
     function toReadPage () {
       hideAllBlockAreas();
       showElement('read-page');
@@ -486,7 +512,7 @@
       });
     }
 
-    async function submitInput() {
+    async function submitInput(words) {
       const inputField = document.getElementById('inputField');
       const num = parseInt(inputField.value, 10);
       if (!(num > 0)) return;
@@ -496,6 +522,7 @@
       const paddedNumber = padNumber(num, book.pad);
       const srcBase = `./${book.dir}/${selectedValue}_${paddedNumber}`;
 
+      searchWords = words || [];
       clearElement('book-song');
       currentSongJson = null;
       currentSong = null;
@@ -510,6 +537,7 @@
           document.getElementById('song-player').hidden = !song;
         }
         renderSongScore();
+        renderSongLyrics();
       });
 
       let index = 0;
@@ -543,19 +571,152 @@
 
       songImagesDone = request;
       renderSongScore();
+      renderSongLyrics();
       toSongPage();
     }
 
-    // Songs whose 簡譜 JSON has lyric lines get an interactive score under the images
+    // Lyrics imported on this device for the song on screen: [title, stanzas] or undefined
+    function currentLyrics () {
+      return myLyrics && currentSong ? myLyrics[songKey(currentSong.book, currentSong.num)] : undefined;
+    }
+
+    // The song JSON with its lyrics: its own lines, or else the imported ones when they fit
+    function scoreSong () {
+      const own = currentLyrics();
+      return songScore.withLyrics(currentSongJson, own && own[1]) || currentSongJson;
+    }
+
+    // Songs with a 簡譜 JSON get an interactive score under the images
     // (script/songScore.js); the rest keep showing only the images.
     function renderSongScore() {
       var old = document.getElementById('song-score');
       if (old) old.remove();
-      if (songImagesDone !== songJsonRequest || !songScore.hasLyrics(currentSongJson)) return;
+      if (songImagesDone !== songJsonRequest) return;
+      var song = scoreSong();
+      if (!song || typeof song.source !== 'string') return;
       var box = document.createElement('div');
       box.id = 'song-score';
       document.getElementById('book-song').appendChild(box);
-      songScore.render(box, currentSongJson, jianpuPlayer);
+      songScore.render(box, song, jianpuPlayer);
+    }
+
+    // Search by title or lyrics (script/songSearch.js). The index is fetched the first
+    // time the search page opens; the service worker keeps a copy for offline use.
+    const SEARCH_LIMIT = 100;
+    let searchIndex = null;
+    let searchIndexRequest = null;
+    let searchWords = []; // folded words of the search that opened the current song
+    let myLyrics = null;  // lyrics imported on this device, or null
+    const myLyricsReady = lyricsStore.load(new URL('./', location.href)).then(function (songs) {
+      myLyrics = songs;
+      renderSongScore();
+      renderSongLyrics();
+    });
+
+    function loadSearchIndex () {
+      if (!searchIndexRequest) {
+        searchIndexRequest = fetch('./lyrics/search-index.json').then(function (r) {
+          if (!r.ok) throw new Error(r.status);
+          return r.json();
+        }).then(function (raw) {
+          searchIndex = songSearch.prepare(raw);
+        }).catch(function () { searchIndexRequest = null; }); // try again next time
+      }
+      return Promise.all([searchIndexRequest, myLyricsReady]);
+    }
+
+    async function runSearch () {
+      const field = document.getElementById('searchField');
+      const info = document.getElementById('search-info');
+      if (!searchIndex) info.textContent = '載入中…';
+      await loadSearchIndex();
+      const box = document.getElementById('search-results');
+      box.innerHTML = '';
+      document.getElementById('search-note').hidden = !!myLyrics;
+      if (!searchIndex) {
+        info.textContent = '讀不到搜尋資料，請連上網路後再試一次。';
+        return;
+      }
+      const words = songSearch.terms(searchIndex, field.value);
+      if (!words.length) {
+        info.textContent = '輸入歌名或記得的歌詞，可搜尋大本、補充本、新歌頌詠。';
+        return;
+      }
+      if (!myLyrics && words.every(function (w) { return w.length < 2; })) {
+        info.textContent = '歌詞至少要輸入兩個字；以下只比對歌名。';
+      } else {
+        info.textContent = '';
+      }
+      const hits = songSearch.search(searchIndex, field.value, myLyrics);
+      if (!hits.length) info.textContent = '找不到。可以少打幾個字，或用空格分開幾個詞。';
+      else if (hits[0].kind === 'near') info.textContent = '沒有完全符合的，以下是相近的：';
+      else if (!info.textContent) {
+        info.textContent = hits.length > SEARCH_LIMIT
+          ? `找到 ${hits.length} 首，先列出前 ${SEARCH_LIMIT} 首` : `找到 ${hits.length} 首`;
+      }
+      hits.slice(0, SEARCH_LIMIT).forEach(function (hit) {
+        const song = parseSongParam(hit.key);
+        const item = document.createElement('button');
+        item.className = 'search-hit';
+        const no = document.createElement('span');
+        no.className = 'hit-no';
+        no.textContent = `${BOOKS[song.book].name} ${song.num}`;
+        const name = document.createElement('b');
+        name.textContent = hit.title;
+        item.append(no, name);
+        if (hit.snippet) {
+          const text = document.createElement('span');
+          text.className = 'hit-text';
+          const mark = document.createElement('mark');
+          mark.textContent = hit.snippet[1];
+          text.append(hit.snippet[0], mark, hit.snippet[2]);
+          item.appendChild(text);
+        }
+        item.onclick = function () { openSong(song.book, song.num, words); };
+        box.appendChild(item);
+      });
+    }
+
+    document.getElementById('searchField').addEventListener('input', function (e) {
+      if (!e.isComposing) runSearch(); // wait until 注音/拼音 input is finished
+    });
+    document.getElementById('searchField').addEventListener('compositionend', runSearch);
+
+    // Lyrics text under the images, when imported on this device. Songs with an
+    // interactive score already show their lyrics there.
+    function renderSongLyrics () {
+      const old = document.getElementById('song-lyrics');
+      if (old) old.remove();
+      if (songImagesDone !== songJsonRequest) return;
+      const song = currentLyrics();
+      if (!song || songScore.hasLyrics(scoreSong())) return;
+      const box = document.createElement('section');
+      box.id = 'song-lyrics';
+      box.className = 'song-lyrics';
+      const title = document.createElement('h2');
+      title.textContent = song[0];
+      box.appendChild(title);
+      song[1].forEach(function (stanza) {
+        if (stanza[0]) {
+          const label = document.createElement('h3');
+          label.textContent = stanza[0];
+          box.appendChild(label);
+        }
+        const p = document.createElement('p');
+        if (stanza[0] === '副歌') p.className = 'chorus';
+        const text = stanza[1].replace(/([。；！？][」』）]?)(?=.)/g, '$1\n');
+        const word = searchIndex && searchWords.find(function (w) { return songSearch.locate(searchIndex, text, w); });
+        if (word) {
+          const at = songSearch.locate(searchIndex, text, word);
+          const mark = document.createElement('mark');
+          mark.textContent = text.slice(at[0], at[1]);
+          p.append(text.slice(0, at[0]), mark, text.slice(at[1]));
+        } else {
+          p.textContent = text;
+        }
+        box.appendChild(p);
+      });
+      document.getElementById('book-song').appendChild(box);
     }
 
     function clearElement(id) {

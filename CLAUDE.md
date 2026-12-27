@@ -24,6 +24,8 @@ servers):
 node tools/tests/tiles-rules.test.js
 python3 tools/build_offline_index.py && node tools/tests/offline.test.mjs .
 node tools/tests/score.test.mjs .
+node tools/tests/search.test.js
+node tools/tests/lyrics.test.mjs .   # after build_offline_index.py
 ```
 
 See `HANDOFF.md` for the current state of work and open items.
@@ -110,11 +112,21 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   editors only keep them (desktop skips them when parsing notes; mobile stores them as a
   `lyrics` line and writes them back). `script/songScore.js` parses `source` itself (notes,
   slurs, labels, lyrics — not the JSON's `measures`), and `index.html`'s `renderSongScore()` puts
-  the interactive score under the song images only when `songScore.hasLyrics()` is true.
+  the interactive score under the song images. A melody-only JSON borrows the lyrics imported on the
+  device when they fit the notes exactly (`songScore.withLyrics()`), else it shows notes only.
   Syllables: one CJK char per note; rests and slur continuations get none; `_` = empty; a verse
   shorter than the melody borrows the rest from w1 (chorus written once). Playback goes through
   `jianpuPlayer.play(song, {startIndex, onNote, onEnd})`, where indexes count every note/rest in
   play order — keep songScore's note list and jianpuPlayer's counting in sync.
+- Lyric search and lyrics text (books D/B/N): `tools/build_lyrics.py` writes two files.
+  `lyrics/search-index.json` (committed, in the service worker's `SHELL`) has titles and hashed
+  character pairs only; `script/songSearch.js` (pure, runs under node) searches it for the 搜尋
+  tab (`search-page`). `lyrics-private/lyrics.json` (gitignored) is the full text: the user
+  imports it in `apps/offline.html`, `script/lyricsStore.js` keeps it in the `my-lyrics` cache on
+  that device, and `renderSongLyrics()` in `index.html` shows it under the images unless the song
+  has an interactive score. The site is public, so keep the full text out of the repo. The hash
+  and variant folding must match between the tool and `songSearch.js` (the fold table travels
+  in the index).
 - `apps/` — small standalone tool apps, reached from the ☰ menu's「更多 APP」entry
   (`apps/index.html`, a card list). `piano.html` and `drum.html` are self-contained (Web Audio
   synthesis inline, no libraries) and share `apps/apps.css` for the top bar. Adding a tool means
