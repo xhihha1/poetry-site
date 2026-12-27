@@ -24,6 +24,7 @@ servers):
 node tools/tests/tiles-rules.test.js
 python3 tools/build_offline_index.py && node tools/tests/offline.test.mjs .
 node tools/tests/score.test.mjs .
+node tools/tests/favorites.test.mjs .
 node tools/tests/search.test.js
 node tools/tests/roadmap.test.js
 node tools/tests/lyrics.test.mjs .   # after build_offline_index.py
@@ -81,6 +82,9 @@ Song links: while a song is on screen the address bar is `index.html?song=D_355`
 `history.replaceState`), and the 分享 button shares/copies that URL. On load, `?song=` (also
 accepts `D355`, `B15`, `b_0015`) opens that song directly. Recently opened songs are kept in
 localStorage `poetry:recent-v1` and shown as chips on the book page.
+The ☆ button next to 分享 stars the song on screen (any book); favorites live only on that device
+in localStorage `poetry:favorites-v1` (`[{book, num, title?}]`, newest first) and are listed on top
+of the book page.
 Song pages are lossless WebP (same pixels as the scanned PNGs, ~30% of the size). Adding a new
 song means adding correctly-named PNGs or WebPs to the matching directory — no code changes
 needed: the deploy workflow runs `tools/songs_to_webp.sh`, which converts any song PNG to

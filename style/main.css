@@ -7,7 +7,7 @@ body {
     position: fixed;
     top: 8px;
     left: 8px;
-    max-width: calc(100% - 120px);
+    max-width: calc(100% - 156px);
     z-index: 500;
     padding: 4px 12px;
     box-sizing: border-box;
@@ -26,11 +26,46 @@ body {
   body[data-page="selectPage"] #current-book{
     display: none;
   }
-  #share-btn{
+  #song-actions{
     position: fixed;
     top: 6px;
     right: 8px;
     z-index: 500;
+    display: flex;
+    gap: 8px;
+  }
+  #fav-btn{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background-color: #7f5539;
+    color: #ede0d4;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  }
+  #fav-btn[hidden]{
+    display: none;
+  }
+  #fav-btn svg{
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linejoin: round;
+  }
+  #fav-btn[aria-pressed="true"]{
+    color: #ffd166;
+  }
+  #fav-btn[aria-pressed="true"] svg{
+    fill: currentColor;
+  }
+  #share-btn{
     display: flex;
     align-items: center;
     gap: 6px;
@@ -141,6 +176,45 @@ body {
     min-width: 0;
     padding: 0 4px;
     font-size: 14px;
+  }
+  #fav-wrap{
+    margin-bottom: 20px;
+  }
+  .fav-item{
+    display: block;
+    width: 100%;
+    margin-bottom: 6px;
+    padding: 11px 14px;
+    border: none;
+    border-radius: 12px;
+    background-color: #fff8f1;
+    color: #3b2a1e;
+    font-size: 16px;
+    font-weight: 700;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .fav-item:active{
+    background-color: #e6ccb2;
+  }
+  .fav-item span{
+    display: inline-block;
+    min-width: 76px;
+    margin-right: 8px;
+    color: #9c6644;
+    font-size: 14px;
+  }
+  #fav-more{
+    padding: 6px 2px;
+    border: none;
+    background: none;
+    color: #7f5539;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
   }
   #recent-wrap{
     margin-bottom: 20px;

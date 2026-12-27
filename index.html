@@ -20,7 +20,7 @@
   <!-- Fallback icon for older Android browsers -->
   <link rel="icon" sizes="192x192" href="./icons/images.png">
 
-  <link href="./style/main.css?v=5" rel="stylesheet">
+  <link href="./style/main.css?v=6" rel="stylesheet">
   <link href="./style/newTestament.css" rel="stylesheet">
 
   <script src="./script/marked.min.js"></script>
@@ -38,13 +38,23 @@
 
 <body>
   <div id="current-book"><span id="current-book-title">大本詩歌</span></div>
-  <button id="share-btn" hidden onclick="shareSong()" aria-label="分享這首詩歌">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>
-    分享
-  </button>
+  <div id="song-actions">
+    <button id="fav-btn" hidden onclick="toggleFavorite()" aria-label="加入最愛" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.3 6.1-.8z"/></svg>
+    </button>
+    <button id="share-btn" hidden onclick="shareSong()" aria-label="分享這首詩歌">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>
+      分享
+    </button>
+  </div>
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="body-container">
     <div class="block-area" id="book-page">
+      <section id="fav-wrap" hidden>
+        <h2 class="section-title">我的最愛</h2>
+        <div id="fav-list"></div>
+        <button id="fav-more" hidden onclick="showAllFavorites = !showAllFavorites; renderFavorites()"></button>
+      </section>
       <section id="recent-wrap" hidden>
         <h2 class="section-title">最近看過</h2>
         <div id="recent-list" class="chip-row"></div>
@@ -194,6 +204,9 @@
     };
     const RECENT_KEY = 'poetry:recent-v1';
     const RECENT_MAX = 8;
+    const FAVORITES_KEY = 'poetry:favorites-v1';
+    const FAVORITES_SHOWN = 5; // the rest unfold with a button
+    let showAllFavorites = false;
 
     fetch('./offline-songs.json').then(function (r) { return r.ok ? r.json() : null; }).then(function (index) {
       if (!index) return;
@@ -212,6 +225,7 @@
     renderBookChips();
     showCurrentBookTitle();
     renderRecent();
+    renderFavorites();
 
     function showElement(id) {
       if (typeof id === 'undefined') {
@@ -233,6 +247,7 @@
       jianpuPlayer.stop();
       document.getElementById('song-player').hidden = true;
       document.getElementById('share-btn').hidden = true;
+      document.getElementById('fav-btn').hidden = true;
       var elements = document.getElementsByClassName('block-area');
       for (var i = 0; i < elements.length; i++) {
         elements[i].style.display = 'none';
@@ -377,14 +392,93 @@
       toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 2000);
     }
 
-    function loadRecent () {
+    function loadSongList (storageKey) {
       try {
-        const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+        const list = JSON.parse(localStorage.getItem(storageKey) || '[]');
         return Array.isArray(list) ? list.filter(function (s) { return s && BOOKS[s.book] && s.num > 0; }) : [];
       } catch (e) {
         return [];
       }
     }
+
+    function loadRecent () {
+      return loadSongList(RECENT_KEY);
+    }
+
+    // Favorites: [{ book, num, title? }] on this device, newest first
+    function sameSong (a, b) {
+      return a.book === b.book && a.num === b.num;
+    }
+
+    function saveFavorites (list) {
+      try {
+        localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+      } catch (e) {
+        showToast('這台裝置無法儲存最愛');
+        return false;
+      } finally {
+        updateFavoriteButton();
+        renderFavorites();
+      }
+      return true;
+    }
+
+    function toggleFavorite () {
+      if (!currentSong) return;
+      const song = { book: currentSong.book, num: currentSong.num };
+      const list = loadSongList(FAVORITES_KEY);
+      const others = list.filter(function (s) { return !sameSong(s, song); });
+      if (others.length < list.length) {
+        if (saveFavorites(others)) showToast('已從最愛移除');
+        return;
+      }
+      if (!saveFavorites([song].concat(list))) return;
+      showToast('已加入最愛，在「選書」頁可以快速打開');
+      // the title comes from the search index (books D/B/N); it may not be loaded yet
+      loadSearchIndex().then(function () {
+        const key = songKey(song.book, song.num);
+        const entry = searchIndex && searchIndex.songs.find(function (s) { return s.key === key; });
+        const now = loadSongList(FAVORITES_KEY);
+        const saved = now.find(function (s) { return sameSong(s, song); });
+        if (!entry || !saved) return;
+        saved.title = entry.title;
+        saveFavorites(now);
+      });
+    }
+
+    function updateFavoriteButton () {
+      const btn = document.getElementById('fav-btn');
+      const on = !!currentSong && loadSongList(FAVORITES_KEY).some(function (s) { return sameSong(s, currentSong); });
+      btn.hidden = !currentSong || document.getElementById('book-song').style.display !== 'block';
+      btn.setAttribute('aria-pressed', String(on));
+      btn.setAttribute('aria-label', on ? '從最愛移除' : '加入最愛');
+    }
+
+    function renderFavorites () {
+      const list = loadSongList(FAVORITES_KEY);
+      const box = document.getElementById('fav-list');
+      box.innerHTML = '';
+      list.slice(0, showAllFavorites ? list.length : FAVORITES_SHOWN).forEach(function (s) {
+        const item = document.createElement('button');
+        item.className = 'fav-item';
+        const no = document.createElement('span');
+        no.textContent = `${BOOKS[s.book].short} ${s.num}`;
+        item.append(no, typeof s.title === 'string' ? s.title : '');
+        item.onclick = function () { openSong(s.book, s.num); };
+        box.appendChild(item);
+      });
+      const more = document.getElementById('fav-more');
+      more.hidden = list.length <= FAVORITES_SHOWN;
+      more.textContent = showAllFavorites ? '收合' : `顯示全部 ${list.length} 首`;
+      document.getElementById('fav-wrap').hidden = list.length === 0;
+    }
+
+    // changed in another tab
+    window.addEventListener('storage', function (e) {
+      if (e.key !== FAVORITES_KEY) return;
+      updateFavoriteButton();
+      renderFavorites();
+    });
 
     function addRecent (song) {
       const list = loadRecent().filter(function (s) { return !(s.book === song.book && s.num === song.num); });
@@ -433,6 +527,7 @@
       document.getElementById('book-song').scrollIntoView({ behavior: 'smooth' });
       document.getElementById('song-player').hidden = !currentSongJson;
       document.getElementById('share-btn').hidden = !currentSong;
+      updateFavoriteButton();
       if (currentSong) {
         document.getElementById('current-book-title').innerText =
           `${BOOKS[currentSong.book].name} ${currentSong.num}`;

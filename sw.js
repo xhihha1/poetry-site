@@ -16,7 +16,7 @@ var SHELL = [
   './',
   './index.html',
   './manifest.json',
-  './style/main.css?v=5',
+  './style/main.css?v=6',
   './style/newTestament.css',
   './script/marked.min.js',
   './script/jianpuPlayer.js',
