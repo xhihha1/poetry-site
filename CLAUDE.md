@@ -108,10 +108,10 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   by `script/jianpuPlayer.js`, which plays the JSON's `measures` field (no notation parsing). The
   mobile editor opens songs from here (`?song=D_178` or its 詩歌庫 sheet); both editors load
   `D_178.json` as the first-visit example.
-  Most `jianpu/N/` files were read from the song images locally: `tools/jianpu_ocr.py` (needs
+  Most `jianpu/D/` and `jianpu/N/` files were read from the song images locally: `tools/jianpu_ocr.py` (needs
   numpy/scipy/pillow; prints ✓ when beats and syllable counts check out) writes note text, and
   `tools/build_jianpu.mjs` turns the songs listed in `tools/jianpu_headers.json` (key, time, tempo,
-  typed in by hand) into JSON without overwriting existing files. Low/high octave dots are not
+  checked by eye) into JSON without overwriting existing files (`jianpu_fixes.json`: book misprints). Low/high octave dots are not
   covered by its checks. Triplets and repeats are recognized, but the editors don't support them.
 - Lyrics: a song JSON's `source` may contain lyric lines `w1: …`, `w2: …` (one per verse). The
   editors only keep them (desktop skips them when parsing notes; mobile stores them as a

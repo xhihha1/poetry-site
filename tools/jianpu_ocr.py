@@ -120,7 +120,8 @@ class Glyphs:
 
     def accidental(self, dark, x0, y0):
         """-> ('#' | 'b' | 'n', score)"""
-        p = dark[y0 - 1:y0 + 13, x0 - 1:x0 + 8]
+        p = dark[y0 - 1:y0 + 13, x0 - 1:x0 + 8].copy()
+        p[9:, 6:] = 0               # the corner of the digit
         s, a = max((ncc(p, t), a) for a, t in self.accidentals)
         return a, s
 
@@ -204,6 +205,10 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
     fermatas = [a for a in arcs if a.w <= 10 and any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for d in dots)]
     arcs = [a for a in arcs if a not in fermatas]
     dots = [d for d in dots if not any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for a in fermatas)]
+
+    # ... also when it has merged with the end of a slur, which then reaches past its note
+    dots = [d for d in dots if not any(3 <= a.x1 - d.cx <= 7 and a.y0 <= d.y0 <= a.y1 + 2 and
+                                       any(abs(n.cx - d.cx) <= 2 for n in notes) for a in arcs)]
 
     out = []
     for b in notes:
