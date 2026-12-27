@@ -1,0 +1,502 @@
+"""Read the melody off a song page image, on this computer (no AI, no network).
+
+    python3 tools/jianpu_ocr.py N 81          one song: print the 簡譜 source text
+    python3 tools/jianpu_ocr.py N all         every song: one line each with the checks
+    python3 tools/jianpu_ocr.py N 1 5 --out DIR   also write N_001.txt ... into DIR
+
+Needs: pip install numpy scipy pillow
+
+The pages were typeset by one program, so everything sits at a fixed height relative
+to the 24 px barlines; digits are matched against tools/jianpu_glyphs.json. Anything
+that does not fit is reported, never guessed silently. Checks: every measure must fill
+the time signature, and notes that take a syllable must match the lyrics
+(lyrics-private/lyrics.json, if present).
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BOOKS = {'D': ('shi_ge', 3), 'B': ('bu_chong_ben', 4), 'N': ('xin_ge_song_yong', 3)}
+GLYPHS = os.path.join(ROOT, 'tools', 'jianpu_glyphs.json')
+INK = 90            # darkness (0-255) that counts as ink
+BAR = 24            # barline height
+
+
+def load_page(path, scale=1.0):
+    im = Image.open(path).convert('RGBA')
+    page = Image.new('RGBA', im.size, 'white')
+    page.alpha_composite(im)
+    if scale != 1:
+        page = page.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
+    rgb = np.asarray(page.convert('RGB')).astype(int)
+    dark = 255 - rgb.mean(2)
+    dark[rgb[..., 0] - rgb[..., 1] > 40] = 0        # chord names are magenta
+    return dark
+
+
+class Box:
+    def __init__(self, s, y0=0):
+        self.y0, self.y1 = s[0].start - y0, s[0].stop - y0
+        self.x0, self.x1 = s[1].start, s[1].stop
+        self.w, self.h = self.x1 - self.x0, self.y1 - self.y0
+        self.cx = (self.x0 + self.x1) / 2
+
+    def __repr__(self):
+        return 'x%d-%d y%d-%d' % (self.x0, self.x1, self.y0, self.y1)
+
+
+def boxes(dark):
+    lab, _ = ndimage.label(dark > INK, np.ones((3, 3)))
+    return [Box(s) for s in ndimage.find_objects(lab)]
+
+
+def find_rows(all_boxes):
+    """Tops of the note rows: where full-height barlines stand."""
+    tops = sorted(b.y0 for b in all_boxes if b.w <= 5 and BAR - 1 <= b.h <= BAR + 1)
+    rows = []
+    for y in tops:
+        if not rows or y - rows[-1][0] > 6:
+            rows.append([y, 0])
+        rows[-1][1] += 1
+    return [y for y, _ in rows]
+
+
+def patch(dark, x0, y1, w):
+    """A digit's pixels, 13 rows up from its baseline, centred in 11 columns."""
+    left = x0 - (11 - w) // 2
+    p = dark[y1 - 13:y1, max(0, left):left + 11]
+    return np.pad(p, ((0, 0), (0, 11 - p.shape[1])))
+
+
+def ncc(a, b):
+    a, b = a - a.mean(), b - b.mean()
+    return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-9))
+
+
+def page_rows(path):
+    """[(dark, boxes, top)] for each note row, enlarged so its barlines are 24 px.
+    Some songs, or some lines of a song, were set a little smaller."""
+    pages = {}
+
+    def page(scale):
+        if scale not in pages:
+            dark = load_page(path, scale)
+            pages[scale] = (dark, boxes(dark))
+        return pages[scale]
+
+    groups = []                     # [top, barline heights]
+    for b in sorted((b for b in page(1)[1] if b.w <= 5 and 19 <= b.h <= BAR + 1), key=lambda b: b.y0):
+        if not groups or b.y0 - groups[-1][0] > 8:
+            groups.append([b.y0, []])
+        groups[-1][1].append((b.h, b.w))
+    out = []
+    for top, bars in groups:
+        thin = [h for h, w in bars if w <= 2]
+        if len(thin) < 2:
+            continue                # a stroke in the lyrics, not a note row
+        height = max(set(thin), key=lambda h: (thin.count(h), h))
+        scale = 1 if height >= BAR - 1 else BAR / height
+        dark, bs = page(scale)
+        tops = [t for t in find_rows(bs) if abs(t - top * scale) <= 5]
+        if tops:
+            out.append((dark, bs, min(tops, key=lambda t: abs(t - top * scale))))
+    return out
+
+
+class Glyphs:
+    def __init__(self):
+        with open(GLYPHS) as f:
+            data = json.load(f)
+        self.items = [(d, np.array(p, float)) for d, p in data['digits']]
+        self.accidentals = [(a, np.array(p, float)) for a, p in data['accidentals']]
+
+    def accidental(self, dark, x0, y0):
+        """-> ('#' | 'b' | 'n', score)"""
+        p = dark[y0 - 1:y0 + 13, x0 - 1:x0 + 8]
+        s, a = max((ncc(p, t), a) for a, t in self.accidentals)
+        return a, s
+
+    def read(self, p):
+        """-> (digit, score, margin to the best other digit)"""
+        best = {}
+        for d, t in self.items:
+            s = max(ncc(p[:, 1:-1], t[:, 1 + dx:t.shape[1] - 1 + dx]) for dx in (-1, 0, 1))
+            best[d] = max(best.get(d, -1), s)
+        order = sorted(best, key=best.get, reverse=True)
+        return order[0], best[order[0]], best[order[0]] - (best[order[1]] if len(order) > 1 else 0)
+
+
+def low_dot(dark, n, top, dots):
+    """Is there a dot right under the digit or its underlines?"""
+    y = n['base'] + 2 + 3 * n['lines']
+    if any(abs(b.cx - n['x']) <= 2.5 and abs(b.y0 - y) <= (1.2 if n['lines'] < 2 else 2.2) for b in dots):
+        return True
+    # it may touch the top of a lyric character: look for the 2x2 spot itself
+    y += top
+    x = int(round(n['x']))
+    for xx in (x - 1, x, x - 2):
+        spot = dark[y:y + 2, xx:xx + 2]
+        beside = np.concatenate([dark[y, xx - 4:xx - 1], dark[y, xx + 3:xx + 6]])
+        if spot.min() > INK and beside.max() < 60 and dark[y - 1, xx:xx + 2].max() < 80:
+            return True
+    return False
+
+
+def cusps(dark, a, top):
+    """x positions where two arcs drawn as one component meet."""
+    part = dark[top + a.y0:top + a.y1 + 1, a.x0:a.x1 + 1] > INK
+    y = np.where(part.any(0), part.argmax(0), 0)
+    found = []
+
+    def split(lo, hi):
+        for c in sorted(range(lo + 3, hi - 3), key=lambda c: -y[c]):
+            if y[lo:c].min() <= y[c] - 3 and y[c + 1:hi].min() <= y[c] - 3:
+                found.append(a.x0 + c)
+                split(lo, c)
+                split(c + 1, hi)
+                return
+
+    split(0, len(y))
+    return sorted(found)
+
+
+def read_row(dark, all_boxes, top, glyphs, problems, where):
+    items = [b for b in all_boxes if top - 9 <= b.y0 and b.y1 <= top + 31 and b.x0 > 25]
+    row = []
+    for b in items:
+        r = Box.__new__(Box)
+        r.__dict__.update(b.__dict__)
+        r.y0 -= top
+        r.y1 -= top
+        row.append(r)
+    row.sort(key=lambda b: b.x0)
+
+    notes, bars, dashes, lines, dots, arcs, threes, sharps, other = [], [], [], [], [], [], [], [], []
+    for b in row:
+        if b.h >= BAR - 4 and b.w <= 5 and -2 <= b.y0 <= 4:
+            bars.append(b)
+        elif 17 <= b.y1 <= 24 and 11 <= b.h <= 17 and 3 <= b.w <= 11:
+            notes.append(b)
+        elif 9 <= b.y0 and b.y1 <= 19 and b.h <= 3 and 5 <= b.w <= 13:
+            dashes.append(b)
+        elif 20 <= b.y0 <= 29 and b.h <= 3 and b.w >= 7:
+            lines.append(b)
+        elif b.w <= 3 and b.h <= 3:
+            dots.append(b)
+        elif b.y0 <= -2 and b.y1 <= 5 and b.h <= 9 and (b.w >= 9 or b.w >= 7 and b.h <= 4 and b.y0 >= -3):
+            arcs.append(b)
+        elif b.y0 <= -4 and b.y1 <= 4 and 4 <= b.w <= 8 and 6 <= b.h <= 10:
+            threes.append(b)
+        elif b.y0 <= 3 and b.y1 <= 13 and 3 <= b.w <= 7 and 7 <= b.h <= 13:
+            sharps.append(b)
+        else:
+            other.append(b)
+
+    # a fermata (small arc with a dot in it) changes neither pitch nor counting
+    fermatas = [a for a in arcs if a.w <= 10 and any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for d in dots)]
+    arcs = [a for a in arcs if a not in fermatas]
+    dots = [d for d in dots if not any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for a in fermatas)]
+
+    out = []
+    for b in notes:
+        d, score, margin = glyphs.read(patch(dark, b.x0, b.y1 + top, b.w))
+        if score < 0.8 or margin < 0.05:
+            problems.append('%s x%d: 數字不確定（%s，%.2f）' % (where, b.x0, d, score))
+        n = {'n': d, 'oct': 0, 'acc': None, 'dur': 1.0, 'dot': False, 'lines': 0, 'dash': 0, 'x': b.cx,
+             'x0': b.x0, 'x1': b.x1, 'base': b.y1, 'slur0': False, 'slur1': False, 'tie': False, 'tri': False}
+        if b.h >= 15:
+            n['oct'] += 1
+        out.append(n)
+    if not out:
+        return None
+
+    def nearest(x, limit, pool=out):
+        c = min(pool, key=lambda n: abs(n['x'] - x), default=None)
+        return c if c is not None and abs(c['x'] - x) <= limit else None
+
+    for l in lines:
+        for n in out:
+            if l.x0 - 2 <= n['x'] <= l.x1 + 2 and 1 <= l.y0 - n['base'] <= 6:
+                n['lines'] += 1
+    for n in out:
+        if low_dot(dark, n, top, dots):
+            n['oct'] -= 1
+    repeat = []
+    for b in dots:
+        if b.y0 >= 19:
+            continue                # low dots are looked up per note, below
+        if b.y1 <= 7:
+            if b.w * b.h < 2:
+                continue            # the tip of an arc
+            n = nearest(b.cx, 2.5)
+            if n is not None and b.y0 >= 0:
+                n['oct'] += 1
+            elif b.y0 >= 0:
+                problems.append('%s: 多出的點 %r' % (where, b))
+        elif 12 <= b.y0 and b.y1 <= 18:
+            prev = [n for n in out if n['x'] < b.x0]
+            bar = [r for r in bars if (not prev or r.x0 > prev[-1]['x']) and r.x0 < b.x0]
+            near_bar = [r for r in bars if abs(r.cx - b.cx) < 9]
+            if near_bar and any(abs(o.cx - b.cx) < 2 and o is not b for o in dots if 5 <= o.y0 < 12):
+                repeat.append(b)
+            elif prev and not bar:
+                prev[-1]['dot'] = True
+            else:
+                problems.append('%s: 多出的附點 %r' % (where, b))
+        elif not any(abs(r.cx - b.cx) < 9 for r in bars):
+            problems.append('%s: 多出的點 %r' % (where, b))
+    if repeat:
+        problems.append('%s: 有反覆記號（音符照譜面順序，沒有展開）' % where)
+    for b in dashes:
+        prev = [n for n in out if n['x'] < b.x0]
+        if prev:
+            prev[-1]['dash'] += 1
+        else:
+            out[0].setdefault('lead', 0)
+            out[0]['lead'] += 1     # a line that starts by holding the last note
+    for b in sharps:
+        n = min((n for n in out if -2 <= n['x0'] - b.x1 <= 5), key=lambda n: n['x0'], default=None)
+        if n is None:
+            problems.append('%s: 看不懂的記號 %r' % (where, b))
+        else:
+            n['acc'], score = glyphs.accidental(dark, b.x0, b.y0 + top)
+            if score < 0.8:
+                problems.append('%s x%d: 升降記號不確定（%s，%.2f）' % (where, b.x0, n['acc'], score))
+            n['accbox'] = (b.x0, b.y0 + top, b.x1, b.y1 + top)
+
+    # triplets: a small 3 sitting in the gap between two halves of an arc
+    used = set()
+    for t in threes:
+        left = [a for a in arcs if -4 <= t.x0 - a.x1 <= 3]
+        right = [a for a in arcs if -4 <= a.x0 - t.x1 <= 3]
+        if not left or not right:
+            problems.append('%s: 看不懂的記號 %r' % (where, t))
+            continue
+        used.update((id(left[0]), id(right[0])))
+        for n in out:
+            if left[0].x0 - 6 <= n['x'] <= right[0].x1 + 6:
+                n['tri'] = True
+
+    # an accidental holds for the same note until the barline
+    for i, n in enumerate(out):
+        for m in reversed(out[:i]):
+            if any(m['x'] < b.cx < n['x'] for b in bars):
+                break
+            if (m['n'], m['oct']) == (n['n'], n['oct']):
+                if n['acc'] is None and m['acc'] in ('#', 'b'):
+                    n['acc'] = m['acc']
+                break
+
+    left_edge = min(n['x0'] for n in out)
+    right_edge = max([b.x1 for b in bars] + [n['x1'] for n in out])
+    arcs_open = {'in': False, 'out': False}
+    for a in arcs:
+        if id(a) in used:
+            continue
+        first, last = nearest(a.x0, 9), nearest(a.x1, 9)
+        inside = [n for n in out if a.x0 - 4 <= n['x'] <= a.x1 + 4]
+        if last is None and inside and a.x1 >= right_edge - 14:
+            inside[0]['slur0'] = True
+            arcs_open['out'] = True
+        elif first is None and inside and a.x0 <= left_edge + 4 or (inside and first is last and a.x0 < first['x']):
+            inside[-1]['slur1'] = True
+            arcs_open['in'] = True
+        elif first is None or last is None or first is last:
+            problems.append('%s: 弧線兩端對不到音 %r' % (where, a))
+        elif len({pitch(n) for n in out[out.index(first):out.index(last) + 1]}) == 1:
+            for n in out[out.index(first) + 1:out.index(last) + 1]:
+                n['tie'] = True     # equal neighbours; a longer slur may start here too
+        else:
+            # two arcs may meet over a note: a joined pair of equal pitches is a tie
+            ends = [first] + [nearest(x, 9) for x in cusps(dark, a, top)] + [last]
+            slurred = []
+            for m, n in zip(ends, ends[1:]):
+                if m and n and out.index(n) == out.index(m) + 1 and pitch(m) == pitch(n):
+                    n['tie'] = True
+                else:
+                    slurred += [m or first, n or last]
+            if slurred:
+                slurred[0]['slur0'] = slurred[-1]['slur1'] = True
+    for b in other:
+        if b.y0 >= 20 or b.y1 <= 2 and b.h <= 2:
+            continue                # tops of the lyrics
+        problems.append('%s: 看不懂的記號 %r' % (where, b))
+
+    for n in out:
+        n['dur'] = {0: 1.0, 1: 0.5, 2: 0.25}.get(n['lines'], 0.125) * (1.5 if n['dot'] else 1)
+        if n['tri']:
+            n['dur'] *= 2 / 3
+        n['dur'] += n['dash']
+    # merge the thin + thick pair of a double bar
+    marks = []
+    for b in sorted(bars, key=lambda b: b.x0):
+        if marks and b.x0 - marks[-1][1] <= 6:
+            marks[-1] = (marks[-1][0], b.x1, True)
+        else:
+            marks.append((b.x0, b.x1, False))
+    measures, cur = [], []
+    k = 0
+    for n in out:
+        while k < len(marks) and marks[k][0] < n['x']:
+            if cur:
+                measures.append(cur)
+            cur = []
+            k += 1
+        cur.append(n)
+    if cur:
+        measures.append(cur)
+    closed = bool(marks) and marks[-1][0] > out[-1]['x']
+    return {'measures': measures, 'closed': closed, 'final': closed and marks[-1][2], 'open': arcs_open}
+
+
+def read_song(path, glyphs):
+    problems = []
+    rows = []
+    for i, (dark, bs, top) in enumerate(page_rows(path)):
+        r = read_row(dark, bs, top, glyphs, problems, '第%d行' % (i + 1))
+        if r:
+            rows.append(r)
+    resolve_slurs(rows, problems)
+    return rows, problems
+
+
+def pitch(n):
+    return n['n'], n['oct'], n['acc']
+
+
+def resolve_slurs(rows, problems):
+    """An arc joining two equal pitches with nothing between is a tie."""
+    seq = [n for r in rows for m in r['measures'] for n in m]
+    for i, n in enumerate(seq[:-1]):
+        m = seq[i + 1]
+        if n['slur0'] and m['slur1'] and pitch(n) == pitch(m):
+            n['slur0'] = m['slur1'] = False
+            m['tie'] = True
+
+
+def token(n):
+    s = ('(' if n['slur0'] else '') + (n['acc'] or '') + str(n['n'])
+    s += ("'" * n['oct'] if n['oct'] > 0 else ',' * -n['oct']) + ('.' if n['dot'] else '') + '_' * n['lines']
+    if n['tri']:
+        s += '<3>'                  # the editors have no triplets yet
+    if n['slur1']:
+        s += ')'
+    return ('~ ' if n['tie'] else '') + s + ' -' * n['dash']
+
+
+def source(rows):
+    out = []
+    for r in rows:
+        line = ' | '.join(' '.join(token(n) for n in m) for m in r['measures'])
+        line = '- ' * r['measures'][0][0].get('lead', 0) + line
+        out.append(line + (' ||' if r['final'] else ' |' if r['closed'] else ''))
+    return '\n'.join(out)
+
+
+def beats_check(rows, beats):
+    """Measures that do not fill the time signature (pickups may be split by a line end)."""
+    ms = []
+    for r in rows:
+        for i, m in enumerate(r['measures']):
+            total = sum(n['dur'] for n in m) + m[0].get('lead', 0)
+            if i == 0 and ms and not ms[-1][1]:
+                ms[-1] = (ms[-1][0] + total, r['closed'] or len(r['measures']) > 1)
+            else:
+                ms.append((total, i < len(r['measures']) - 1 or r['closed']))
+    bad = [i + 1 for i, (t, _) in enumerate(ms) if abs(t - beats) > 0.02]
+    if bad and bad[0] == 1 and ms[0][0] < beats:
+        bad = bad[1:]               # pickup at the start
+        if bad and bad[-1] == len(ms) and abs(ms[-1][0] + ms[0][0] - beats) < 0.02:
+            bad = bad[:-1]          # ... completed by the last measure
+    return bad, len(ms)
+
+
+def slots(rows):
+    count, inside = 0, False
+    for r in rows:
+        for m in r['measures']:
+            for n in m:
+                if n['n'] and not n['tie'] and (not inside or n['slur0']):
+                    count += 1
+                if n['slur0']:
+                    inside = True
+                if n['slur1']:
+                    inside = False
+    return count
+
+
+def syllables(stanzas):
+    han = lambda t: len(re.findall('[\u4e00-\u9fff]', t))
+    verse = next((han(t) for l, t in stanzas if l != '副歌'), 0)
+    chorus = next((han(t) for l, t in stanzas if l == '副歌'), 0)
+    return verse + chorus
+
+
+def guess_beats(rows):
+    totals = {}
+    for r in rows:
+        for m in r['measures']:
+            t = round(sum(n['dur'] for n in m), 2)
+            totals[t] = totals.get(t, 0) + 1
+    return max(totals, key=totals.get) if totals else 4
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('book', choices=BOOKS)
+    ap.add_argument('songs', nargs='+')
+    ap.add_argument('--out')
+    args = ap.parse_args()
+    folder, pad = BOOKS[args.book]
+    pages = sorted(glob.glob(os.path.join(ROOT, folder, args.book + '_*.webp')))
+    first = [p for p in pages if re.search(r'/%s_\d{%d}\.webp$' % (args.book, pad), p)]
+    if args.songs != ['all']:
+        want = {'%s_%0*d.webp' % (args.book, pad, int(n)) for n in args.songs}
+        first = [p for p in first if os.path.basename(p) in want]
+    glyphs = Glyphs()
+    lyrics = {}
+    lp = os.path.join(ROOT, 'lyrics-private', 'lyrics.json')
+    if os.path.exists(lp):
+        with open(lp, encoding='utf-8') as f:
+            lyrics = json.load(f)['songs']
+    good = 0
+    for p in first:
+        key = os.path.basename(p)[:-5]
+        rows, problems = [], []
+        for q in [p] + sorted(x for x in pages if os.path.basename(x).startswith(key + '-')):
+            r, pr = read_song(q, glyphs)
+            if rows and source(r) == source(rows):
+                continue            # the same song again, with other chords
+            rows += r
+            problems += pr
+        beats = guess_beats(rows)
+        bad, total = beats_check(rows, beats)
+        have, want = slots(rows), syllables(lyrics[key][1]) if key in lyrics else 0
+        tri = any(n['tri'] for r in rows for m in r['measures'] for n in m)
+        ok = bool(rows) and not problems and not bad
+        good += ok and have == want
+        print('%s %s 拍數 %d/%d 小節對（每小節 %g 拍）  配字 %d / 歌詞 %d%s%s' % (
+            key, '✓' if ok and have == want else '○' if ok else '✗', total - len(bad), total, beats, have, want,
+            '  三連音' if tri else '', ('  不對的小節 %s' % bad) if bad else ''))
+        for x in problems[:6]:
+            print('     ' + x)
+        if len(first) == 1:
+            print(source(rows))
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+            with open(os.path.join(args.out, key + '.txt'), 'w', encoding='utf-8') as f:
+                f.write(source(rows) + '\n')
+    if len(first) > 1:
+        print('全部檢查通過 %d / %d 首（✓ 全過，○ 只有字數不同，✗ 有問題）' % (good, len(first)))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

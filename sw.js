@@ -6,7 +6,7 @@
 //   in "songs-viewed" (toggle stored in the "offline-settings" cache).
 // - Lyrics text the user imported lives in the "my-lyrics" cache; pages read it directly
 //   (script/lyricsStore.js), so nothing here touches it.
-var SHELL_CACHE = 'shell-v3';
+var SHELL_CACHE = 'shell-v4';
 var VIEWED_CACHE = 'songs-viewed';
 var SETTINGS_CACHE = 'offline-settings';
 var SETTINGS_URL = new URL('./__offline-settings', self.registration.scope).href;

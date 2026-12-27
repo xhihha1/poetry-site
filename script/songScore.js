@@ -12,7 +12,7 @@
 var songScore = (function () {
   var HEADER = /^(title|number|key|time|tempo)\s*:\s*(.*)$/i;
   var LYRIC = /^w(\d*)\s*[:：]\s*(.*)$/i;
-  var PUNCT = /[\s，。、；：！？「」『』（）《》〈〉…—,.;:!?"'()\[\]]/;
+  var PUNCT = /[\s，。、；：！？「」『』（）《》〈〉〔〕…—～．☆,.;:!?"'`()\[\]\-]/;
   var ACC = { '#': '♯', b: '♭', n: '♮' };
 
   function parseToken(tok) {
@@ -46,11 +46,12 @@ var songScore = (function () {
     for (var i = 0; i < text.length; i++) {
       var ch = text.charAt(i);
       if (/[A-Za-z0-9']/.test(ch)) { word += ch; continue; }
-      if (word) { out.push(word); word = ''; }
+      if (/[A-Za-z0-9]/.test(word)) out.push(word);
+      word = '';
       if (ch === '_') out.push('');
       else if (!PUNCT.test(ch)) out.push(ch);
     }
-    if (word) out.push(word);
+    if (/[A-Za-z0-9]/.test(word)) out.push(word);
     return out;
   }
 
