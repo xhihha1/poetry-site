@@ -137,6 +137,10 @@
       border-left: 3px solid var(--accent);
     }
 
+    .mark-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .mark-grid button { padding: 8px 4px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 13px; }
+    .mark-grid b { display: block; font-size: 20px; line-height: 28px; }
+
     .blank-line { height: 6px; }
 
     .note-digit { font-size: 21px; font-family: Georgia, "Times New Roman", serif; }
@@ -148,6 +152,9 @@
     .beam-line { stroke: var(--ink); stroke-width: 2; }
     .arc-path { stroke: var(--ink); stroke-width: 1; fill: none; }
     .tie-path { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+    .mark-line { stroke: var(--accent); stroke-width: 1.2; fill: none; }
+    .mark-text { fill: var(--accent); font-size: 12px; font-weight: bold; }
+    .bar-thick { stroke: #222; stroke-width: 2.5; }
     .dot { fill: var(--ink); }
     .measure-warn-bg { fill: #fdf0d5; }
     .selected-bg { fill: rgba(181, 69, 43, 0.14); }
@@ -209,7 +216,6 @@
     #keypad button.mod { background: var(--key-mod); font-size: 14px; }
     #keypad button.mod small { display: block; font-size: 10px; color: var(--muted); }
     #keypad button.fn { background: #c9c1b2; }
-    #keypad button.wide { grid-column: span 2; }
     #keypad button.on { background: var(--accent); color: #fff; }
     #keypad button.on small { color: #fde; }
     #keypad button:active { filter: brightness(0.85); }
@@ -382,7 +388,8 @@
     <button class="mod" data-mod="natural">♮<small>還原</small></button>
     <button data-insert="~">⌒<br><small>連結</small></button>
     <button class="fn" data-action="label">標籤</button>
-    <button class="fn wide" data-action="newline">↵ 換行</button>
+    <button class="fn" data-action="marks">𝄇 ³<br><small>反覆</small></button>
+    <button class="fn" data-action="newline">↵<br><small>換行</small></button>
   </div>
 
   <!-- 更多 -->
@@ -468,6 +475,27 @@
     </div>
   </div>
 
+  <!-- 反覆與三連音 -->
+  <div class="backdrop" id="markSheet" hidden>
+    <div class="sheet">
+      <h2>反覆與三連音 <button data-close>關閉</button></h2>
+      <div class="mark-grid">
+        <button data-mark="|:"><b>𝄆</b>反覆開始</button>
+        <button data-mark=":|"><b>𝄇</b>反覆結束</button>
+        <button data-mark="[1."><b>1.</b>第一次唱</button>
+        <button data-mark="[2."><b>2.</b>第二次唱</button>
+        <button data-mark="[1.2."><b>1.2.</b>前兩次唱</button>
+        <button data-mark="[3."><b>3.</b>第三次唱</button>
+        <button data-mark="]"><b>⌝</b>房子結束</button>
+        <button data-mark="Fine"><b>Fine</b>結束處</button>
+        <button data-mark="D.C."><b>D.C.</b>從頭反覆</button>
+        <button data-tri="three"><b>³</b>前三音三連音</button>
+        <button data-tri="triStart"><b>³⌜</b>三連音起</button>
+        <button data-tri="triEnd"><b>⌝³</b>三連音止</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 說明 -->
   <div class="backdrop" id="helpSheet" hidden>
     <div class="sheet">
@@ -476,6 +504,7 @@
         <p><b>輸入音符：</b>按 0–7 在游標處加入一個音（0 是休止符）。</p>
         <p><b>修改音符：</b>點譜面上的音把它選起來（淡紅底），再按「高音、低音、♯、♭、附點、八分、十六分、圓滑起／止」切換。剛輸入的音會自動被選取，所以可以「5 → 附點」連續按。</p>
         <p><b>延長、小節：</b>「－」延長前一個音一拍；「|」小節線；「‖」結束線；「⌒」把前後兩個同音連起來。</p>
+        <p><b>反覆、三連音：</b>按「反覆」選記號，會加在游標處。「1.」「2.」是反覆時第一次、第二次唱的結尾。三連音：先輸入三個音，再按「前三音三連音」（再按一次取消）；播放和匯出都會照反覆唱。</p>
         <p><b>游標：</b>◀ ▶ 移動，⌫ 刪除選取的記號；「↵ 換行」在游標處斷行；「標籤」插入段落名稱（如「副歌」），點標籤可修改或刪除。</p>
         <p><b>拍數：</b>下方狀態列會顯示游標所在小節的拍數，拍數不對的小節會有黃色底。</p>
         <p><b>播放：</b>▶ 從頭播放、「起調」先響主音再播第一行；移調與速度在 ⋯ 裡面。</p>
@@ -486,6 +515,7 @@
 
   <div id="toast" hidden></div>
 
+  <script src="./script/jianpuRoadmap.js"></script>
   <script>
   (function () {
     'use strict';
@@ -549,9 +579,7 @@
     // tap on the score maps straight back to (line, token index).
     // ---------------------------------------------------------------------
 
-    function tokenize(line) {
-      return line.replace(/(\|\|?)/g, ' $1 ').trim().split(/\s+/).filter(Boolean);
-    }
+    var tokenize = jianpuRoadmap.tokenize;
 
     function fromSource(text) {
       var lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -608,11 +636,8 @@
 
     // One note/rest token <-> editable fields.
     function parseNoteToken(tok) {
-      var s = tok;
-      var slurStart = false, slurEnd = false;
-      if (s.charAt(0) === '(') { slurStart = true; s = s.slice(1); }
-      if (s.charAt(s.length - 1) === ')') { slurEnd = true; s = s.slice(0, -1); }
-      var m = /^([#bn])?([0-7])([',._=]*)$/.exec(s);
+      var marks = jianpuRoadmap.strip(tok);
+      var m = /^([#bn])?([0-7])([',._=]*)$/.exec(marks.core);
       if (!m) return null;
       var n = parseInt(m[2], 10);
       var up = 0, down = 0, dot = false, under = 0;
@@ -630,15 +655,17 @@
         oct: n === 0 ? 0 : up - down,
         dot: dot,
         under: Math.min(under, 2),
-        slurStart: slurStart,
-        slurEnd: slurEnd
+        slurStart: marks.slurStart,
+        slurEnd: marks.slurEnd,
+        triStart: marks.triStart,
+        triEnd: marks.triEnd
       };
     }
 
     function noteToToken(p) {
       var oct = p.oct > 0 ? new Array(p.oct + 1).join("'") : new Array(-p.oct + 1).join(',');
-      return (p.slurStart ? '(' : '') + (p.acc || '') + p.n + oct + (p.dot ? '.' : '') +
-        (p.under === 2 ? '__' : p.under === 1 ? '_' : '') + (p.slurEnd ? ')' : '');
+      return (p.slurStart ? '(' : '') + (p.triStart ? '{' : '') + (p.acc || '') + p.n + oct + (p.dot ? '.' : '') +
+        (p.under === 2 ? '__' : p.under === 1 ? '_' : '') + (p.triEnd ? '}' : '') + (p.slurEnd ? ')' : '');
     }
 
     function noteDur(p) {
@@ -656,38 +683,38 @@
       var timeNum = parseInt(tp[0], 10) || 4;
       var timeDen = parseInt(tp[1], 10) || 4;
       var expected = timeNum * (4 / timeDen);
-      var state = { owner: null, pendingTie: false };
+      var state = { owner: null, pendingTie: false, tri: false };
+      var scanned = jianpuRoadmap.scan(d.lines.filter(function (l) { return l.type === 'music'; }).map(function (l) { return l.tokens; }));
+      var all = scanned.reduce(function (a, r) { return a.concat(r); }, []);
+      var at = 0;
       var issues = [];
       var lines = [];
       var musicNo = 0;
 
       d.lines.forEach(function (line, li) {
         if (line.type !== 'music') {
-          if (line.type === 'label') state = { owner: null, pendingTie: false };
+          if (line.type === 'label') state = { owner: null, pendingTie: false, tri: false };
           lines.push({ type: line.type, li: li, text: line.text });
           return;
         }
         musicNo++;
-        var measures = [];
-        var cur = { items: [], closed: false };
-
-        line.tokens.forEach(function (tok, ti) {
+        var measures = scanned.shift();
+        measures.forEach(function (cur) {
+          cur.items = [];
+          cur.cells = [];
+          cur.closed = !!cur.bar;
+          cur.all.forEach(function (s) {
+          var tok = s.tok, ti = s.ti;
           var it = { ti: ti, tok: tok, id: itemId(li, ti) };
-          if (tok === '|' || tok === '||') {
-            it.kind = tok === '||' ? 'final' : 'bar';
+          if (s.kind) {
+            it.kind = s.kind;
             cur.items.push(it);
-            cur.closed = true;
-            measures.push(cur);
-            cur = { items: [], closed: false };
             return;
           }
           if (tok === '-') {
             it.kind = 'dash';
             it.dur = 1;
-            if (state.owner) {
-              state.owner.playDur += 1;
-              state.owner.ids.push(it.id);
-            } else {
+            if (!state.owner) {
               it.kind = 'error';
               issues.push({ type: 'err', li: li, ti: ti, msg: '第 ' + musicNo + ' 行：「－」前面沒有可以延長的音' });
             }
@@ -704,24 +731,25 @@
             } else {
               it.kind = p.n === 0 ? 'rest' : 'note';
               it.p = p;
-              it.dur = noteDur(p);
+              if (p.triStart) state.tri = true;
+              it.dur = noteDur(p) * (state.tri ? 2 / 3 : 1);
+              if (p.triEnd) state.tri = false;
+              it.n = p.n;
+              it.acc = p.acc;
+              it.oct = p.oct;
+              it.dot = p.dot;
               var o = state.owner;
-              if (state.pendingTie && o && o.kind === 'note' && it.kind === 'note' &&
-                  o.p.n === p.n && o.p.acc === p.acc && o.p.oct === p.oct) {
-                it.tiedFrom = o;
-                o.playDur += it.dur;
-                o.ids.push(it.id);
-              } else {
-                it.playDur = it.dur;
-                it.ids = [it.id];
-                state.owner = it;
-              }
+              var same = o && o.n === p.n && o.acc === p.acc && o.oct === p.oct;
+              // a tie into a later ending comes from the measure before the first one
+              it.tied = it.kind === 'note' && !!state.pendingTie && !!(same || cur.endingStart && !cur.cells.length);
+              if (!it.tied || !same) state.owner = it;
               state.pendingTie = false;
             }
           }
           cur.items.push(it);
+          if (it.dur != null) cur.cells.push(it);
+          });
         });
-        if (cur.items.length) measures.push(cur);
 
         measures.forEach(function (m, mi) {
           var cum = 0;
@@ -735,7 +763,8 @@
           m.beats = cum;
           m.expected = expected;
           // an unfinished last measure only warns once it overflows
-          m.mismatch = timed.length > 0 && (m.closed ? Math.abs(cum - expected) > 1e-6 : cum > expected + 1e-6);
+          m.mismatch = timed.length > 0 && (m.closed && !jianpuRoadmap.cutByRepeat(all, at) ? Math.abs(cum - expected) > 1e-6 : cum > expected + 1e-6);
+          at++;
           if (m.mismatch) {
             issues.push({
               type: 'warn', li: li, ti: m.items[0].ti,
@@ -747,7 +776,7 @@
           m.beams = [];
           var g = null;
           timed.forEach(function (it) {
-            var short = (it.kind === 'note' || it.kind === 'rest') && it.dur < 1 - 1e-9;
+            var short = (it.kind === 'note' || it.kind === 'rest') && it.p.under > 0;
             var beat = Math.floor(it.start + 1e-9);
             if (short && g && g.beat === beat) { g.items.push(it); return; }
             g = short ? { beat: beat, items: [it] } : null;
@@ -780,22 +809,26 @@
       return (60 / bpm) * (timeDen / 4);
     }
 
-    function buildEvents(an, musicLines, transpose, bpm) {
+    function allMeasures(musicLines) {
+      return musicLines.reduce(function (all, l) { return all.concat(l.measures); }, []);
+    }
+
+    // Repeats played out; linear: as written.
+    function buildEvents(an, musicLines, transpose, bpm, linear) {
       var qsec = quarterSeconds(an.timeDen, bpm);
       var events = [];
       var t = 0;
-      musicLines.forEach(function (line) {
-        line.measures.forEach(function (m) {
-          m.items.forEach(function (it) {
-            if (it.kind !== 'note' || it.tiedFrom) return;
+      jianpuRoadmap.sequence(allMeasures(musicLines), 0, linear).forEach(function (group) {
+        group.forEach(function (p) {
+          if (p.n) {
             events.push({
-              startSec: (t + it.start) * qsec,
-              durSec: it.playDur * qsec,
-              midi: noteMidi(doc.header, transpose, it.p),
-              ids: it.ids
+              startSec: t * qsec,
+              durSec: p.dur * qsec,
+              midi: noteMidi(doc.header, transpose, p),
+              ids: p.cells.map(function (it) { return it.id; })
             });
-          });
-          t += m.beats;
+          }
+          t += p.dur;
         });
       });
       return events;
@@ -892,7 +925,9 @@
       eighth: function (p) { p.under = p.under === 1 ? 0 : 1; },
       sixteenth: function (p) { p.under = p.under === 2 ? 0 : 2; },
       slurStart: function (p) { p.slurStart = !p.slurStart; },
-      slurEnd: function (p) { p.slurEnd = !p.slurEnd; }
+      slurEnd: function (p) { p.slurEnd = !p.slurEnd; },
+      triStart: function (p) { p.triStart = !p.triStart; },
+      triEnd: function (p) { p.triEnd = !p.triEnd; }
     };
 
     var MOD_ACTIVE = {
@@ -914,6 +949,24 @@
       if (MODS[name](p) === false) { toast('休止符不能加這個記號'); return; }
       edit(function () { curLine().tokens[cursor.pos - 1] = noteToToken(p); });
       if (p.n !== 0 && /^(oct|sharp|flat|natural)/.test(name)) preview(p);
+    }
+
+    // The selected note and the two before it become a triplet (or stop being one).
+    function applyTriplet() {
+      var tokens = curLine().tokens;
+      var last = selectedNote();
+      var at = [];
+      for (var i = cursor.pos - 1; i >= 0 && at.length < 3 && parseNoteToken(tokens[i]); i--) at.push(i);
+      if (!last || at.length < 3) { toast('請先輸入三個音，並選取第三個'); return; }
+      var on = !(last.triEnd && parseNoteToken(tokens[at[2]]).triStart);
+      edit(function () {
+        at.forEach(function (i, k) {
+          var p = parseNoteToken(tokens[i]);
+          p.triStart = on && k === 2;
+          p.triEnd = on && k === 0;
+          tokens[i] = noteToToken(p);
+        });
+      });
     }
 
     function prevMusicLine(li) {
@@ -1022,6 +1075,8 @@
     function itemWidth(it) {
       if (it.kind === 'tie') return TIE_W;
       if (it.kind === 'bar' || it.kind === 'final') return BAR_W;
+      if (it.kind === 'start' || it.kind === 'end') return 20;
+      if (it.kind === 'ending' || it.kind === 'close') return TIE_W;
       return COL_W;
     }
 
@@ -1117,7 +1172,7 @@
       row.measures.forEach(function (m) {
         if (!m.mismatch) return;
         var last = m.items[m.items.length - 1];
-        var end = (last.kind === 'bar' || last.kind === 'final') ? last.x : last.x + last.w;
+        var end = /^(bar|final|end)$/.test(last.kind) ? last.x : last.x + last.w;
         svg.appendChild(svgEl('rect', { x: m.x, y: 6, width: end - m.x, height: ROW_H - 12, class: 'measure-warn-bg' }));
       });
 
@@ -1155,6 +1210,31 @@
         arc(svg, slurOpen.x, width - 4);
         slurOpen.x = PAD_L - 4;
       }
+
+      // triplets
+      placed.forEach(function (it) {
+        if (!it.p) return;
+        if (it.p.triStart) slurOpen.tri = it.x + COL_W / 2 - 4;
+        if (!it.p.triEnd || slurOpen.tri == null) return;
+        var to = it.x + COL_W / 2 + 4, y = BASE_Y - 31;
+        var from = slurOpen.tri < to ? slurOpen.tri : PAD_L;
+        var mid = (from + to) / 2;
+        svg.appendChild(svgEl('path', { d: 'M ' + from + ' ' + (y + 5) + ' V ' + y + ' H ' + (mid - 7) + ' M ' + (mid + 7) + ' ' + y + ' H ' + to + ' V ' + (y + 5), class: 'mark-line' }));
+        svg.appendChild(svgEl('text', { x: mid, y: y + 4, 'text-anchor': 'middle', class: 'mark-text' }, '3'));
+        slurOpen.tri = null;
+      });
+
+      // ending brackets
+      row.measures.forEach(function (m, i) {
+        if (!m.endings) return;
+        var next = row.measures[i + 1];
+        var open = m.items.filter(function (it) { return it.kind === 'ending'; })[0];
+        var from = open ? open.x + 3 : m.x;
+        var last = m.items[m.items.length - 1];
+        var on = next && next.endings === m.endings;
+        svg.appendChild(svgEl('path', { d: 'M ' + from + ' ' + (m.endingStart ? 13 : 5) + ' V 5 H ' + (last.x + (on ? last.w : last.w / 2)) + (m.end ? ' V 13' : ''), class: 'mark-line' }));
+        if (m.endingStart) svg.appendChild(svgEl('text', { x: from + 4, y: 17, class: 'mark-text' }, m.endings.join('.') + '.'));
+      });
 
       placed.forEach(function (it) { drawItem(svg, it); });
 
@@ -1210,6 +1290,18 @@
       if (it.kind === 'final') {
         svg.appendChild(svgEl('line', { x1: cx - 2, x2: cx - 2, y1: 12, y2: ROW_H - 12, class: 'bar-line' }));
         svg.appendChild(svgEl('line', { x1: cx + 2, x2: cx + 2, y1: 12, y2: ROW_H - 12, class: 'bar-line', 'stroke-width': 2.5 }));
+        return;
+      }
+      if (it.kind === 'start' || it.kind === 'end') {
+        var side = it.kind === 'start' ? 1 : -1;
+        svg.appendChild(svgEl('line', { x1: cx - 4 * side, x2: cx - 4 * side, y1: 14, y2: ROW_H - 14, class: 'bar-thick' }));
+        svg.appendChild(svgEl('line', { x1: cx, x2: cx, y1: 14, y2: ROW_H - 14, class: 'bar-line' }));
+        [-13, -2].forEach(function (dy) { svg.appendChild(svgEl('circle', { cx: cx + 5 * side, cy: BASE_Y + dy, r: 1.8, class: 'dot' })); });
+        return;
+      }
+      if (it.kind === 'ending') return;
+      if (it.kind === 'close' || it.kind === 'fine' || it.kind === 'dc') {
+        svg.appendChild(svgEl('text', { x: cx, y: it.kind === 'close' ? 14 : BASE_Y, 'text-anchor': 'middle', class: 'mark-text' }, it.kind === 'close' ? '⌝' : it.tok));
         return;
       }
       if (it.kind === 'tie') {
@@ -1357,18 +1449,21 @@
       (function loop() {
         var now = ctx.currentTime - startAt;
         var anyFuture = false;
+        var lit = {};
         events.forEach(function (ev) {
           var active = now >= ev.startSec && now < ev.startSec + ev.durSec;
           if (now < ev.startSec + ev.durSec) anyFuture = true;
-          ev.ids.forEach(function (id) {
-            var el = document.getElementById(id);
-            if (el) el.classList.toggle('playing', active);
-          });
+          // a repeated note belongs to several events: lit if any of them sounds now
+          ev.ids.forEach(function (id) { lit[id] = lit[id] || active; });
           if (active && ev.ids[0] !== lastShown) {
             lastShown = ev.ids[0];
             var el0 = document.getElementById(lastShown);
             if (el0) el0.closest('svg').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }
+        });
+        Object.keys(lit).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.classList.toggle('playing', lit[id]);
         });
         if (anyFuture) rafHandle = requestAnimationFrame(loop);
         else stopPlayback();
@@ -1392,7 +1487,7 @@
       var qsec = quarterSeconds(an.timeDen, currentBpm());
       var primerDur = 0.4 * qsec;
       var shift = primerDur + 0.15;
-      var rowEvents = buildEvents(an, [lines[0]], transposeVal, currentBpm());
+      var rowEvents = buildEvents(an, [lines[0]], transposeVal, currentBpm(), true);
       rowEvents.forEach(function (ev) { ev.startSec += shift; });
       var primer = { startSec: 0, durSec: primerDur, midi: noteMidi(doc.header, transposeVal, { n: 1, acc: null, oct: 0 }), ids: [] };
       playEvents([primer].concat(rowEvents));
@@ -1450,17 +1545,7 @@
 
     function exportJson() {
       var h = doc.header;
-      var measures = [];
-      musicLines().forEach(function (line) {
-        line.measures.forEach(function (m) {
-          var out = [];
-          m.items.forEach(function (it) {
-            if ((it.kind !== 'note' && it.kind !== 'rest') || it.tiedFrom) return;
-            out.push({ n: it.p.n, oct: it.p.oct, acc: it.p.acc, dur: it.playDur, dot: it.p.dot });
-          });
-          measures.push(out);
-        });
-      });
+      var measures = jianpuRoadmap.exportMeasures(allMeasures(musicLines()));
       var data = {
         format: 'jianpu-editor',
         version: 1,
@@ -1502,10 +1587,20 @@
       else if (b.dataset.insert) insertToken(b.dataset.insert);
       else if (b.dataset.mod) applyMod(b.dataset.mod);
       else if (b.dataset.action === 'backspace') backspace();
+      else if (b.dataset.action === 'marks') openSheet('markSheet');
       else if (b.dataset.action === 'newline') newline();
       else if (b.dataset.action === 'label') insertLabel();
       else if (b.dataset.action === 'left') moveCursor(-1);
       else if (b.dataset.action === 'right') moveCursor(1);
+    });
+
+    document.getElementById('markSheet').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-mark], [data-tri]');
+      if (!b) return;
+      closeSheet('markSheet');
+      if (b.dataset.mark) insertToken(b.dataset.mark);
+      else if (b.dataset.tri === 'three') applyTriplet();
+      else applyMod(b.dataset.tri);
     });
 
     // Hardware keyboard (tablets with keyboards / desktop testing)

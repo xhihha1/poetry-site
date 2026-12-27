@@ -118,6 +118,22 @@ try {
     return { afterStop, afterLeave: document.querySelector('.sc-play').textContent };`);
   check('stop clears highlight; leaving page stops', stop.afterStop.label.includes('播放') && stop.afterStop.lit === 0 && stop.afterLeave.includes('播放'), stop);
 
+  // 6b. repeat with endings: both passes light the same printed notes, each its own ending
+  const rep = await evaluate(`
+    toKeyboardPage(); addNumber(1); addNumber(7); addNumber(8); await submitInput(); await new Promise(r => setTimeout(r, 400));
+    currentSongJson = Object.assign({}, currentSongJson, { tempo: 160, source: 'key: C\\ntime: 2/4\\ntempo: 160\\n\\n|: 1 {2_ 3_ 4_} | [1. 5 6 :| [2. 7 1\\' ||\\n' });
+    renderSongScore();
+    const box = document.getElementById('song-score');
+    box.querySelector('.sc-play').click();
+    const seen = [];
+    for (let i = 0; i < 180; i++) {
+      await new Promise(r => setTimeout(r, 25));
+      const n = box.querySelector('.sc-note.sc-now'); const t = n ? n.textContent.replace(/\\D/g, '') : '';
+      if (t && t !== seen[seen.length - 1]) seen.push(t);
+    }
+    return { seen: seen.join(''), marks: [...box.querySelectorAll('.sc-mark')].map(e => e.textContent), three: box.querySelectorAll('.sc-three').length };`);
+  check('repeat, endings and triplet', rep.seen.startsWith('123456123471') && rep.marks.join() === '1.,2.' && rep.three === 1, rep);
+
   // 7. a different song without JSON: score removed
   const other = await evaluate(`
     toKeyboardPage(); addNumber(1); addNumber(2); await submitInput(); await new Promise(r => setTimeout(r, 400));

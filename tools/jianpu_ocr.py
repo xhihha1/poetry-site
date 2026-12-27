@@ -210,6 +210,9 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
     dots = [d for d in dots if not any(3 <= a.x1 - d.cx <= 7 and a.y0 <= d.y0 <= a.y1 + 2 and
                                        any(abs(n.cx - d.cx) <= 2 for n in notes) for a in arcs)]
 
+    # the foot of a triplet's small 3 may be loose; it is no octave dot
+    dots = [d for d in dots if not any(d.y1 <= t.y1 + 1 and t.x0 - 2 <= d.x0 and d.x1 <= t.x1 + 1 for t in threes)]
+
     out = []
     for b in notes:
         d, score, margin = glyphs.read(patch(dark, b.x0, b.y1 + top, b.w))
@@ -258,8 +261,6 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
                 problems.append('%s: 多出的附點 %r' % (where, b))
         elif not any(abs(r.cx - b.cx) < 9 for r in bars):
             problems.append('%s: 多出的點 %r' % (where, b))
-    if repeat:
-        problems.append('%s: 有反覆記號（音符照譜面順序，沒有展開）' % where)
     for b in dashes:
         prev = [n for n in out if n['x'] < b.x0]
         if prev:
@@ -286,9 +287,20 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
             problems.append('%s: 看不懂的記號 %r' % (where, t))
             continue
         used.update((id(left[0]), id(right[0])))
+        joined = cusps(dark, left[0], top)
+        if joined:                  # a slur or tie that runs into the triplet's arc
+            slur, tri = Box.__new__(Box), Box.__new__(Box)
+            for part in (slur, tri):
+                part.__dict__.update(left[0].__dict__)
+            slur.x1 = tri.x0 = joined[-1]
+            arcs.append(slur)
+            left = [tri]
         for n in out:
             if left[0].x0 - 6 <= n['x'] <= right[0].x1 + 6:
                 n['tri'] = True
+        group = [n for n in out if left[0].x0 - 6 <= n['x'] <= right[0].x1 + 6]
+        if group:
+            group[0]['tri0'] = group[-1]['tri1'] = True
 
     # an accidental holds for the same note until the barline
     for i, n in enumerate(out):
@@ -299,6 +311,8 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
                 if n['acc'] is None and m['acc'] in ('#', 'b'):
                     n['acc'] = m['acc']
                 break
+
+    endings(dark, all_boxes, top, out, problems, where)
 
     left_edge = min(n['x0'] for n in out)
     right_edge = max([b.x1 for b in bars] + [n['x1'] for n in out])
@@ -348,18 +362,58 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         else:
             marks.append((b.x0, b.x1, False))
     measures, cur = [], []
+    # what each bar prints as: a repeat has its dots on one side (or both)
+    def sign(m):
+        after = any(0 < d.cx - m[1] <= 9 for d in repeat)
+        before = any(0 < m[0] - d.cx <= 9 for d in repeat)
+        return ':| |:' if after and before else '|:' if after else ':|' if before else '||' if m[2] else '|'
+
+    seps, opening = [], ''
     k = 0
     for n in out:
         while k < len(marks) and marks[k][0] < n['x']:
             if cur:
                 measures.append(cur)
+                seps.append(sign(marks[k]).replace('||', '|'))
+            elif not measures and sign(marks[k]) == '|:':
+                opening = '|: '
             cur = []
             k += 1
         cur.append(n)
     if cur:
         measures.append(cur)
     closed = bool(marks) and marks[-1][0] > out[-1]['x']
-    return {'measures': measures, 'closed': closed, 'final': closed and marks[-1][2], 'open': arcs_open}
+    seps.append(sign(marks[-1]) if closed else '')
+    return {'measures': measures, 'closed': closed, 'seps': seps, 'opening': opening, 'open': arcs_open}
+
+
+def endings(dark, all_boxes, top, out, problems, where):
+    """The brackets 1. 2. above a row. Marks the first note under a bracket with 'ending' (how
+    many numbers it shows; 0: the bracket goes on from the row before) and the last with 'close'."""
+    lines = [b for b in all_boxes if b.w >= 25 and b.h <= 10 and -32 <= b.y0 - top <= -12 and b.y1 - top <= -5]
+    for b in list(lines):           # brackets drawn as one: cut where the next one begins
+        part = (dark[b.y0 + 1:b.y1 - 1, b.x0:b.x1] > INK).all(0)
+        cuts = [b.x0 + i for i in range(20, b.w - 20) if part[i] and not part[i - 1] and
+                not any(d.w <= 2 and d.h <= 2 and 0 < d.x0 - b.x0 - i <= 8 and b.y0 + 5 <= d.y0 <= b.y0 + 8 for d in all_boxes)]
+        for x in cuts:
+            rest = Box.__new__(Box)
+            rest.__dict__.update(b.__dict__)
+            rest.x0, b.x1 = x, x
+            lines.append(rest)
+            b = rest
+        for o in lines:
+            o.w = o.x1 - o.x0
+    for b in lines:
+        if any(o is not b and min(o.x1, b.x1) - max(o.x0, b.x0) > 25 for o in lines):
+            continue                # 1. and 2. over the same notes: nothing to choose
+        under = [n for n in out if b.x0 - 3 <= n['x'] <= b.x1 + 3]
+        if not under:
+            problems.append('%s: 房子下面沒有音 %r' % (where, b))
+            continue
+        dots = [d for d in all_boxes if d.w <= 2 and d.h <= 2 and b.y0 + 5 <= d.y0 <= b.y0 + 8 and b.x0 < d.x0 < min(b.x1, b.x0 + 80)]
+        tick = dark[b.y1 - 2, b.x0] > INK
+        under[0]['ending'] = max(1, len(dots)) if tick else 0
+        under[-1]['close'] = True
 
 
 def read_song(path, glyphs):
@@ -369,8 +423,41 @@ def read_song(path, glyphs):
         r = read_row(dark, bs, top, glyphs, problems, '第%d行' % (i + 1))
         if r:
             rows.append(r)
+    number_endings(rows)
     resolve_slurs(rows, problems)
     return rows, problems
+
+
+def number_endings(rows):
+    """Turns the brackets into '[1.' '[2.' in reading order, and ends the last one with ']'
+    when the song goes on after it."""
+    seq = []
+    for r in rows:
+        for i, m in enumerate(r['measures']):
+            begins = r['opening'] if i == 0 else r['seps'][i - 1]
+            for j, n in enumerate(m):
+                seq.append((n, j == 0 and '|:' in begins))
+    if not any(':|' in s for r in rows for s in r['seps']):
+        for n, _ in seq:            # endings of nothing: one line per verse, not a repeat
+            n.pop('ending', None)
+            n.pop('close', None)
+    count = 0
+    last = None                     # last note of the bracket read last
+    for k, (n, starts) in enumerate(seq):
+        shown = n.pop('ending', None)
+        if starts and not shown:
+            count = 0
+        if shown == 0 and last:
+            last['close'] = False   # goes on in this row
+        if shown:
+            if last:
+                last['close'] = False
+            n['ending'] = '[' + ''.join('%d.' % (count + i + 1) for i in range(shown))
+            count += shown
+        if n.get('close'):
+            last = n
+            if k == len(seq) - 1:
+                n['close'] = False
 
 
 def pitch(n):
@@ -380,6 +467,18 @@ def pitch(n):
 def resolve_slurs(rows, problems):
     """An arc joining two equal pitches with nothing between is a tie."""
     seq = [n for r in rows for m in r['measures'] for n in m]
+    # half an arc into the second ending continues the note before the first
+    before, inside = None, False
+    for i, n in enumerate(seq):
+        if n.get('ending', '').startswith('[1.') and i:
+            before = seq[i - 1]
+        elif n.get('ending') and n['slur1'] and not n['slur0'] and before and not inside:
+            n['slur1'] = False
+            if pitch(before) == pitch(n):
+                n['tie'] = True
+            else:
+                problems.append('第二個房子開頭的弧線看不懂')
+        inside = (inside or n['slur0']) and not n['slur1']
     for i, n in enumerate(seq[:-1]):
         m = seq[i + 1]
         if n['slur0'] and m['slur1'] and pitch(n) == pitch(m):
@@ -387,36 +486,52 @@ def resolve_slurs(rows, problems):
             m['tie'] = True
 
 
-def token(n):
-    s = ('(' if n['slur0'] else '') + (n['acc'] or '') + str(n['n'])
+def token(n, before=None, after=None):
+    first, last = n['tri'] and not (before and before['tri']), n['tri'] and not (after and after['tri'])
+    first, last = first or n.get('tri0', False), last or n.get('tri1', False)
+    s = ('(' if n['slur0'] else '') + ('{' if first else '') + (n['acc'] or '') + str(n['n'])
     s += ("'" * n['oct'] if n['oct'] > 0 else ',' * -n['oct']) + ('.' if n['dot'] else '') + '_' * n['lines']
-    if n['tri']:
-        s += '<3>'                  # the editors have no triplets yet
-    if n['slur1']:
-        s += ')'
-    return ('~ ' if n['tie'] else '') + s + ' -' * n['dash']
+    s += ('}' if last and not n['dash'] else '') + (')' if n['slur1'] else '')
+    s = (n['ending'] + ' ' if n.get('ending') else '') + ('~ ' if n['tie'] else '') + s
+    return s + ' -' * n['dash'] + (' ]' if n.get('close') else '')
 
 
 def source(rows):
+    """The 簡譜 text the editors read."""
     out = []
     for r in rows:
-        line = ' | '.join(' '.join(token(n) for n in m) for m in r['measures'])
-        line = '- ' * r['measures'][0][0].get('lead', 0) + line
-        out.append(line + (' ||' if r['final'] else ' |' if r['closed'] else ''))
+        seq = [n for m in r['measures'] for n in m]
+        at = 0
+        line = r['opening']
+        for m, sep in zip(r['measures'], r['seps']):
+            for n in m:
+                line += token(n, seq[at - 1] if at else None, seq[at + 1] if at + 1 < len(seq) else None) + ' '
+                at += 1
+            line += sep + ' ' if sep else ''
+        out.append('- ' * r['measures'][0][0].get('lead', 0) + line.strip())
     return '\n'.join(out)
 
 
 def beats_check(rows, beats):
     """Measures that do not fill the time signature (pickups may be split by a line end)."""
-    ms = []
+    ms = []                         # [beats, closed, next to a repeat sign]
+    cut = False
     for r in rows:
+        cut = cut or bool(r['opening'])
+        if r['opening'] and ms:
+            ms[-1] = ms[-1][:2] + (True,)
         for i, m in enumerate(r['measures']):
             total = sum(n['dur'] for n in m) + m[0].get('lead', 0)
-            if i == 0 and ms and not ms[-1][1]:
-                ms[-1] = (ms[-1][0] + total, r['closed'] or len(r['measures']) > 1)
+            sep = r['seps'][i]
+            if i == 0 and ms and not ms[-1][1] and not r['opening']:
+                ms[-1] = (ms[-1][0] + total, bool(sep), ms[-1][2] or ':' in sep)
             else:
-                ms.append((total, i < len(r['measures']) - 1 or r['closed']))
-    bad = [i + 1 for i, (t, _) in enumerate(ms) if abs(t - beats) > 0.02]
+                ms.append((total, bool(sep), cut or ':' in sep))
+            if sep:
+                cut = ':' in sep
+    if any(near for _, _, near in ms):
+        ms[-1] = ms[-1][:2] + (True,)   # the upbeat of a repeated part is taken from the end
+    bad = [i + 1 for i, (t, _, near) in enumerate(ms) if abs(t - beats) > 0.02 and not (near and t < beats)]
     if bad and bad[0] == 1 and ms[0][0] < beats:
         bad = bad[1:]               # pickup at the start
         if bad and bad[-1] == len(ms) and abs(ms[-1][0] + ms[0][0] - beats) < 0.02:
@@ -486,11 +601,12 @@ def main():
         bad, total = beats_check(rows, beats)
         have, want = slots(rows), syllables(lyrics[key][1]) if key in lyrics else 0
         tri = any(n['tri'] for r in rows for m in r['measures'] for n in m)
+        rep = any(':' in s for r in rows for s in r['seps'])
         ok = bool(rows) and not problems and not bad
         good += ok and have == want
         print('%s %s 拍數 %d/%d 小節對（每小節 %g 拍）  配字 %d / 歌詞 %d%s%s' % (
             key, '✓' if ok and have == want else '○' if ok else '✗', total - len(bad), total, beats, have, want,
-            '  三連音' if tri else '', ('  不對的小節 %s' % bad) if bad else ''))
+            ('  三連音' if tri else '') + ('  有反覆（字數由 build_jianpu.mjs 檢查）' if rep else ''), ('  不對的小節 %s' % bad) if bad else ''))
         for x in problems[:6]:
             print('     ' + x)
         if len(first) == 1:

@@ -172,6 +172,8 @@
     .bar-line { stroke: #555; stroke-width: 1; }
     .bar-line-final { stroke: #222; }
     .beam-line { stroke: var(--ink); stroke-width: 2; }
+    .mark-line { stroke: #7f5539; stroke-width: 1.2; fill: none; }
+    .mark-text { fill: #7f5539; font-size: 12px; font-weight: bold; }
     .slur-path { stroke: var(--ink); stroke-width: 1; fill: none; }
     .oct-dot { fill: var(--ink); }
     .dur-dot { fill: var(--ink); }
@@ -262,6 +264,7 @@
 
   <div id="dropHint">放開滑鼠以匯入 JSON</div>
 
+  <script src="./script/jianpuRoadmap.js"></script>
   <script>
   (function () {
     'use strict';
@@ -291,12 +294,8 @@
       if (tok === '-') return { kind: 'dash' };
       if (tok === '~') return { kind: 'tie' };
 
-      var s = tok;
-      var slurStart = false, slurEnd = false;
-      if (s.charAt(0) === '(') { slurStart = true; s = s.slice(1); }
-      if (s.charAt(s.length - 1) === ')') { slurEnd = true; s = s.slice(0, -1); }
-
-      var m = /^([#bn])?([0-7])([',._=]*)$/.exec(s);
+      var marks = jianpuRoadmap.strip(tok);
+      var m = /^([#bn])?([0-7])([',._=]*)$/.exec(marks.core);
       if (!m) return { kind: 'error', raw: tok };
 
       var accCh = m[1] || null;
@@ -324,27 +323,20 @@
         oct: isRest ? 0 : (octUp - octDown),
         dur: dur,
         dot: dot,
-        slurStart: slurStart,
-        slurEnd: slurEnd,
+        under: (sixteen || underCount >= 2) ? 2 : underCount,
+        slurStart: marks.slurStart,
+        slurEnd: marks.slurEnd,
+        triStart: marks.triStart,
+        triEnd: marks.triEnd,
         raw: tok
       };
     }
 
-    // Split one music-line's text (without the header) into measure segments.
-    function splitMeasures(lineBody) {
-      var body = lineBody.trim();
-      var finalBar = false;
-      if (body.slice(-2) === '||') { finalBar = true; body = body.slice(0, -2).trim(); }
-      else if (body.slice(-1) === '|') { body = body.slice(0, -1).trim(); }
-      var segs = body.split('|').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });
-      return { segs: segs, finalBar: finalBar };
-    }
-
-    // Build one measure's note list from a raw token segment, carrying tie/dash
-    // state that belongs to the whole row (dashes & ties may refer back to the
-    // previous measure's last sounding note).
-    function buildMeasure(seg, lineNo, state, errors) {
-      var rawTokens = seg.split(/\s+/).filter(Boolean);
+    // Build one measure's note list (from jianpuRoadmap.scan), carrying tie, dash and
+    // triplet state over from the previous measure. Every item keeps its own length;
+    // jianpuRoadmap.sequence joins ties and dashes in playing order.
+    function buildMeasure(scanned, lineNo, state, errors) {
+      var rawTokens = scanned.tokens.map(function (it) { return it.tok; });
       var notes = [];
 
       rawTokens.forEach(function (tok) {
@@ -352,8 +344,7 @@
 
         if (parsed.kind === 'dash') {
           if (state.lastReal) {
-            state.lastReal.dur += 1;
-            notes.push({ kind: 'dash', raw: tok });
+            notes.push({ kind: 'dash', raw: tok, dur: 1 });
           } else {
             errors.push({ lineNo: lineNo, message: '"-" 沒有前一個音可以延長', raw: tok });
             notes.push({ kind: 'error', raw: tok, dur: 1 });
@@ -374,18 +365,16 @@
         }
 
         // real note or rest
-        if (state.pendingTie && state.lastReal && parsed.kind === 'note' &&
-            state.lastReal.kind === 'note' && state.lastReal.n === parsed.n &&
-            state.lastReal.acc === parsed.acc && state.lastReal.oct === parsed.oct) {
-          // merge into the previous sounding note, keep a render-only duplicate
-          state.lastReal.dur += parsed.dur;
-          notes.push({ kind: parsed.kind, n: parsed.n, acc: parsed.acc, oct: parsed.oct,
-            dur: parsed.dur, dot: parsed.dot, raw: parsed.raw, renderOnly: true,
-            slurStart: parsed.slurStart, slurEnd: parsed.slurEnd });
-        } else {
-          notes.push(parsed);
-          if (parsed.kind === 'note' || parsed.kind === 'rest') state.lastReal = parsed;
-        }
+        if (parsed.triStart) state.tri = true;
+        if (state.tri) parsed.dur *= 2 / 3;
+        if (parsed.triEnd) state.tri = false;
+        var same = state.lastReal && state.lastReal.n === parsed.n &&
+          state.lastReal.acc === parsed.acc && state.lastReal.oct === parsed.oct;
+        // a tie into a later ending comes from the measure before the first one
+        parsed.tied = parsed.kind === 'note' && !!state.pendingTie &&
+          !!(same || scanned.endingStart && !notes.length);
+        notes.push(parsed);
+        if (!parsed.tied || !same) state.lastReal = parsed;
         state.pendingTie = false;
       });
 
@@ -394,15 +383,12 @@
 
     // Walk a measure's notes assigning cumulative beat-start positions (used for
     // playback timing and for grouping eighth/sixteenth notes under one beam).
-    // Dash and render-only tie-duplicates are skipped (their time already lives
-    // inside the note they extend); error tokens count as 1 beat so the rest of
-    // the measure still lines up visually.
+    // Error tokens count as 1 beat so the rest of the measure still lines up visually.
     function annotateMeasure(notes, timeNum, timeDen) {
       var cum = 0;
       notes.forEach(function (nt) {
-        if (nt.kind === 'dash' || nt.renderOnly) return;
         nt._start = cum;
-        cum += (nt.kind === 'error') ? 1 : nt.dur;
+        cum += nt.dur;
       });
 
       var expected = timeNum * (4 / timeDen);
@@ -413,15 +399,15 @@
       var i = 0;
       while (i < notes.length) {
         var nt = notes[i];
-        var playable = (nt.kind === 'note' || nt.kind === 'rest') && !nt.renderOnly;
-        if (playable && nt.dur < 1 - 1e-9) {
+        var playable = nt.kind === 'note' || nt.kind === 'rest';
+        if (playable && nt.under) {
           var beatIdx = Math.floor(nt._start + 1e-9);
           var group = [nt];
           var j = i;
           while (j + 1 < notes.length) {
             var nxt = notes[j + 1];
-            var nxtPlayable = (nxt.kind === 'note' || nxt.kind === 'rest') && !nxt.renderOnly;
-            if (nxtPlayable && nxt.dur < 1 - 1e-9 && Math.floor(nxt._start + 1e-9) === beatIdx) {
+            var nxtPlayable = nxt.kind === 'note' || nxt.kind === 'rest';
+            if (nxtPlayable && nxt.under && Math.floor(nxt._start + 1e-9) === beatIdx) {
               group.push(nxt); j++;
             } else break;
           }
@@ -461,7 +447,8 @@
       var errors = [];
       var warnings = [];
       var rows = [];
-      var state = { lastReal: null, pendingTie: false };
+      var state = { lastReal: null, pendingTie: false, tri: false };
+      var music = [];
 
       for (var li = parsedHeader.bodyStart; li < lines.length; li++) {
         var raw = lines[li];
@@ -473,37 +460,43 @@
 
         if (trimmed.charAt(0) === '#' && !/[0-9]/.test(trimmed.charAt(1) || '')) {
           rows.push({ type: 'label', text: trimmed.replace(/^#\s*/, ''), lineNo: lineNo });
-          state.lastReal = null; // a label starts a fresh musical phrase
-          state.pendingTie = false;
           continue;
         }
 
-        var split = splitMeasures(trimmed);
-        var measures = split.segs.map(function (seg, idx) {
-          var notes = buildMeasure(seg, lineNo, state, errors);
+        rows.push({ type: 'music', measures: null, lineNo: lineNo });
+        music.push(jianpuRoadmap.tokenize(trimmed));
+      }
+
+      var scanned = jianpuRoadmap.scan(music);
+      var all = scanned.reduce(function (a, r) { return a.concat(r); }, []);
+      var at = 0;
+      rows.forEach(function (row) {
+        if (row.type === 'label') {
+          state.lastReal = null; // a label starts a fresh musical phrase
+          state.pendingTie = false;
+          return;
+        }
+        row.measures = scanned.shift();
+        row.measures.forEach(function (measure, idx) {
+          var notes = buildMeasure(measure, row.lineNo, state, errors);
           var ann = annotateMeasure(notes, header.timeNum, header.timeDen);
-          var isLastSeg = idx === split.segs.length - 1;
-          var measure = {
-            notes: notes,
-            lineNo: lineNo,
-            finalBar: isLastSeg && split.finalBar,
-            actualBeats: ann.actualBeats,
-            expectedBeats: ann.expectedBeats,
-            beatMismatch: ann.beatMismatch,
-            beamGroups: ann.beamGroups
-          };
-          if (ann.beatMismatch) {
+          measure.notes = measure.cells = notes;
+          measure.lineNo = row.lineNo;
+          measure.beamGroups = ann.beamGroups;
+          measure.actualBeats = ann.actualBeats;
+          measure.expectedBeats = ann.expectedBeats;
+          measure.beatMismatch = ann.beatMismatch && notes.length > 0 &&
+            !(ann.actualBeats < ann.expectedBeats && jianpuRoadmap.cutByRepeat(all, at));
+          at++;
+          if (measure.beatMismatch) {
             warnings.push({
-              lineNo: lineNo,
-              message: '第 ' + (idx + 1) + ' 小節拍數為 ' + ann.actualBeats + '，預期 ' + ann.expectedBeats + ' 拍',
-              raw: seg
+              lineNo: row.lineNo,
+              message: '第 ' + (idx + 1) + ' 小節拍數為 ' + Math.round(ann.actualBeats * 100) / 100 + '，預期 ' + ann.expectedBeats + ' 拍',
+              raw: measure.tokens.map(function (it) { return it.tok; }).join(' ')
             });
           }
-          return measure;
         });
-
-        rows.push({ type: 'music', measures: measures, lineNo: lineNo });
-      }
+      });
 
       return { header: header, rows: rows, errors: errors, warnings: warnings };
     }
@@ -533,30 +526,30 @@
     }
 
     // Build a flat, time-ordered list of sounding events (rests become gaps)
-    // from a subset of parsed "music" rows, each annotated with the display
-    // element ids that should be highlighted while it plays.
-    function buildEvents(header, transpose, tempoOverride, musicRows) {
+    // from a subset of parsed "music" rows, repeats played out (linear: as
+    // written), each with the display element ids to highlight while it plays.
+    function buildEvents(header, transpose, tempoOverride, musicRows, linear) {
       var qsec = quarterSeconds(header, tempoOverride);
       var events = [];
       var t = 0;
-      musicRows.forEach(function (row) {
-        row.measures.forEach(function (measure) {
-          measure.notes.forEach(function (nt) {
-            if (nt.kind === 'dash' || nt.renderOnly || nt.kind === 'error') return;
-            var durSec = nt.dur * qsec;
-            if (nt.kind === 'note') {
-              events.push({
-                startSec: t + nt._start * qsec,
-                durSec: durSec,
-                midi: noteMidi(header, transpose, nt.n, nt.acc, nt.oct),
-                ids: nt._displayIds || []
-              });
-            }
-          });
-          t += measure.actualBeats * qsec;
+      jianpuRoadmap.sequence(musicMeasures(musicRows), 0, linear).forEach(function (group) {
+        group.forEach(function (p) {
+          if (p.n) {
+            events.push({
+              startSec: t * qsec,
+              durSec: p.dur * qsec,
+              midi: noteMidi(header, transpose, p.n, p.acc, p.oct),
+              ids: p.cells.map(function (nt) { return nt._displayId; }).filter(Boolean)
+            });
+          }
+          t += p.dur;
         });
       });
       return events;
+    }
+
+    function musicMeasures(rows) {
+      return rows.reduce(function (all, r) { return r.type === 'music' ? all.concat(r.measures) : all; }, []);
     }
 
     // ---------------------------------------------------------------------
@@ -623,11 +616,14 @@
       var items = []; // {nt, x, measure}
       var barlines = [];
       row.measures.forEach(function (measure) {
+        if (measure.start) x += BAR_W;
+        measure.x = x;
         measure.notes.forEach(function (nt) {
           items.push({ nt: nt, x: x, measure: measure });
           x += COL_W;
         });
-        barlines.push({ x: x, final: measure.finalBar, warn: measure.beatMismatch });
+        measure.endX = x;
+        barlines.push({ x: x, kind: measure.bar });
         x += BAR_W;
       });
       var width = x + PAD_R;
@@ -635,13 +631,10 @@
       var svg = svgEl('svg', { class: 'row-svg', width: String(width), height: String(ROW_H), viewBox: '0 0 ' + width + ' ' + ROW_H });
 
       // measure warning backgrounds
-      var mx = PAD_L;
       row.measures.forEach(function (measure) {
-        var mw = measure.notes.length * COL_W;
         if (measure.beatMismatch) {
-          svg.appendChild(svgEl('rect', { x: mx, y: 4, width: mw, height: ROW_H - 8, class: 'measure-warn-bg' }));
+          svg.appendChild(svgEl('rect', { x: measure.x, y: 4, width: measure.endX - measure.x, height: ROW_H - 8, class: 'measure-warn-bg' }));
         }
-        mx += mw + BAR_W;
       });
 
       // beam groups (underlines) -- drawn before notes so text sits on top
@@ -654,7 +647,7 @@
             x1: xi + COL_W / 2, x2: xj + COL_W / 2, y1: BASE_Y + 14, y2: BASE_Y + 14, class: 'beam-line'
           }));
           group.forEach(function (nt) {
-            if (nt.dur <= 0.25 + 1e-9) {
+            if (nt.under === 2) {
               var xn = itemX(items, nt);
               if (xn != null) {
                 svg.appendChild(svgEl('line', {
@@ -666,24 +659,31 @@
         });
         // lone short notes (not part of a shared group) still get their own underline
         measure.notes.forEach(function (nt) {
-          var playable = (nt.kind === 'note' || nt.kind === 'rest') && !nt.renderOnly;
-          if (!playable || nt.dur >= 1 - 1e-9) return;
+          var playable = nt.kind === 'note' || nt.kind === 'rest';
+          if (!playable || !nt.under) return;
           var inGroup = measure.beamGroups.some(function (g) { return g.indexOf(nt) !== -1; });
           if (inGroup) return;
           var xn = itemX(items, nt);
           if (xn == null) return;
           svg.appendChild(svgEl('line', { x1: xn + COL_W / 2 - 10, x2: xn + COL_W / 2 + 10, y1: BASE_Y + 14, y2: BASE_Y + 14, class: 'beam-line' }));
-          if (nt.dur <= 0.25 + 1e-9) {
+          if (nt.under === 2) {
             svg.appendChild(svgEl('line', { x1: xn + COL_W / 2 - 10, x2: xn + COL_W / 2 + 10, y1: BASE_Y + 19, y2: BASE_Y + 19, class: 'beam-line' }));
           }
         });
       });
 
       // slurs: find slurStart/slurEnd pairs in row order
-      var openSlur = null;
+      var openSlur = null, openTri = null;
       items.forEach(function (it) {
         var nt = it.nt;
         if (nt.kind !== 'note' && nt.kind !== 'rest') return;
+        if (nt.triStart) openTri = it;
+        if (nt.triEnd && openTri) {
+          var t1 = openTri.x + COL_W / 2 - 4, t2 = it.x + COL_W / 2 + 4, tm = (t1 + t2) / 2, ty = BASE_Y - 32;
+          svg.appendChild(svgEl('path', { d: 'M ' + t1 + ' ' + (ty + 5) + ' V ' + ty + ' H ' + (tm - 7) + ' M ' + (tm + 7) + ' ' + ty + ' H ' + t2 + ' V ' + (ty + 5), class: 'mark-line' }));
+          markText(svg, '3', tm, ty + 4, 'middle');
+          openTri = null;
+        }
         if (nt.slurStart) openSlur = it;
         if (nt.slurEnd && openSlur) {
           var cx1 = openSlur.x + COL_W / 2, cx2 = it.x + COL_W / 2;
@@ -703,16 +703,42 @@
       });
 
       // barlines
+      function bar(x, thick) {
+        svg.appendChild(svgEl('line', { x1: x, x2: x, y1: 14, y2: ROW_H - 10, class: 'bar-line' + (thick ? ' bar-line-final' : ''), 'stroke-width': thick ? '2.5' : '1' }));
+      }
+      function dots(x) {
+        [-14, -2].forEach(function (dy) { svg.appendChild(svgEl('circle', { cx: x, cy: BASE_Y + dy, r: 1.8, class: 'dur-dot' })); });
+      }
       barlines.forEach(function (b) {
-        if (b.final) {
-          svg.appendChild(svgEl('line', { x1: b.x, x2: b.x, y1: 6, y2: ROW_H - 6, class: 'bar-line' }));
-          svg.appendChild(svgEl('line', { x1: b.x + 4, x2: b.x + 4, y1: 6, y2: ROW_H - 6, class: 'bar-line bar-line-final', 'stroke-width': '2.5' }));
-        } else {
-          svg.appendChild(svgEl('line', { x1: b.x, x2: b.x, y1: 10, y2: ROW_H - 10, class: 'bar-line' }));
+        if (b.kind === 'final' || b.kind === 'end') {
+          if (b.kind === 'end') dots(b.x - 4);
+          bar(b.x);
+          bar(b.x + 4, true);
+        } else if (b.kind && b.kind !== 'split') {
+          bar(b.x);
         }
+      });
+      // |: , ending brackets, Fine and D.C.
+      row.measures.forEach(function (m, i) {
+        if (m.start) { bar(m.x - 12, true); bar(m.x - 8); dots(m.x - 3); }
+        if (m.endings) {
+          var next = row.measures[i + 1];
+          var on = next && next.endings === m.endings;
+          var to = on ? next.x : m.endX + 4;
+          svg.appendChild(svgEl('path', { d: 'M ' + m.x + ' ' + (m.endingStart ? 14 : 6) + ' V 6 H ' + to + (on || !m.end ? '' : ' V 14'), class: 'mark-line' }));
+          if (m.endingStart) markText(svg, m.endings.join('.') + '.', m.x + 4, 18, 'start');
+        }
+        var words = (m.fine ? 'Fine ' : '') + (m.dc ? 'D.C.' : '');
+        if (words) markText(svg, words.trim(), m.endX + 2, ROW_H - 2, 'end');
       });
 
       return svg;
+    }
+
+    function markText(svg, text, x, y, anchor) {
+      var t = svgEl('text', { x: x, y: y, 'text-anchor': anchor, class: 'mark-text' });
+      t.textContent = text;
+      svg.appendChild(t);
     }
 
     function itemX(items, nt) {
@@ -740,8 +766,7 @@
       }
 
       var id = 'jp-note-' + (displayIdCounter++);
-      nt._displayIds = (nt._displayIds || []);
-      nt._displayIds.push(id);
+      nt._displayId = id;
 
       var digit = svgEl('text', { x: cx, y: BASE_Y, 'text-anchor': 'middle', class: 'note-digit', id: id });
       digit.textContent = nt.kind === 'rest' ? '0' : String(nt.n);
@@ -757,7 +782,7 @@
         svg.appendChild(svgEl('circle', { cx: cx + 10, cy: BASE_Y - 4, r: 2, class: 'dur-dot' }));
       }
 
-      var hasBeam = nt.dur < 1 - 1e-9;
+      var hasBeam = nt.under > 0;
       var i;
       for (i = 0; i < (nt.oct > 0 ? nt.oct : 0); i++) {
         svg.appendChild(svgEl('circle', { cx: cx, cy: BASE_Y - 18 - i * 7, r: 1.8, class: 'oct-dot' }));
@@ -766,31 +791,6 @@
         var belowBase = hasBeam ? BASE_Y + 24 : BASE_Y + 14;
         svg.appendChild(svgEl('circle', { cx: cx, cy: belowBase + i * 7, r: 1.8, class: 'oct-dot' }));
       }
-
-      // associate dash/tie-duplicate render-only glyphs that follow this note's
-      // place in the row with the same ids so playback highlighting covers them
-    }
-
-    // ---------------------------------------------------------------------
-    // Also attach display ids to dash & render-only tie glyphs: they were
-    // drawn without an id above; link them to the preceding sounding note so
-    // highlight-while-playing covers the whole sustained span.
-    // ---------------------------------------------------------------------
-
-    function linkDisplayIds(parsed) {
-      parsed.rows.forEach(function (row) {
-        if (row.type !== 'music') return;
-        row.measures.forEach(function (measure) {
-          var current = null;
-          measure.notes.forEach(function (nt) {
-            if (nt.kind === 'note' || nt.kind === 'rest') {
-              if (!nt.renderOnly) current = nt;
-            } else if (nt.kind === 'dash' && current) {
-              nt._displayIds = current._displayIds;
-            }
-          });
-        });
-      });
     }
 
     // ---------------------------------------------------------------------
@@ -867,17 +867,17 @@
 
     function highlightLoop(ctx, events, startAt) {
       var now = ctx.currentTime - startAt;
-      var anyActive = false;
       var anyFuture = false;
+      var lit = {};
       events.forEach(function (ev) {
         var active = now >= ev.startSec && now < ev.startSec + ev.durSec;
         if (now < ev.startSec + ev.durSec) anyFuture = true;
-        if (active) anyActive = true;
-        (ev.ids || []).forEach(function (id) {
-          var el = document.getElementById(id);
-          if (!el) return;
-          el.classList.toggle('playing', active);
-        });
+        // a repeated note belongs to several events: lit if any of them sounds now
+        (ev.ids || []).forEach(function (id) { lit[id] = lit[id] || active; });
+      });
+      Object.keys(lit).forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.classList.toggle('playing', lit[id]);
       });
       if (anyFuture) {
         rafHandle = requestAnimationFrame(function () { highlightLoop(ctx, events, startAt); });
@@ -922,7 +922,6 @@
 
     function reparse() {
       current = parseSource(editor.value);
-      linkDisplayIds(current);
       renderScore(current, transposeVal);
       renderPanels(current);
       document.getElementById('tempoSlider').value = current.header.tempo;
@@ -965,7 +964,7 @@
       var qsec = quarterSeconds(current.header, Number(document.getElementById('tempoSlider').value));
       var primerDur = 0.4 * qsec;
       var gap = 0.15;
-      var rowEvents = buildEvents(current.header, transposeVal, Number(document.getElementById('tempoSlider').value), firstRow);
+      var rowEvents = buildEvents(current.header, transposeVal, Number(document.getElementById('tempoSlider').value), firstRow, true);
       var shift = primerDur + gap;
       rowEvents.forEach(function (ev) { ev.startSec += shift; });
       var primer = { startSec: 0, durSec: primerDur, midi: noteMidi(current.header, transposeVal, 1, null, 0), ids: [] };
@@ -987,25 +986,7 @@
 
     document.getElementById('exportBtn').addEventListener('click', function () {
       var h = current.header;
-      var measures = [];
-      current.rows.forEach(function (row) {
-        if (row.type !== 'music') return;
-        row.measures.forEach(function (measure) {
-          var m = [];
-          measure.notes.forEach(function (nt) {
-            if (nt.kind !== 'note' && nt.kind !== 'rest') return;
-            if (nt.renderOnly) return;
-            m.push({
-              n: nt.kind === 'rest' ? 0 : nt.n,
-              oct: nt.oct || 0,
-              acc: nt.acc || null,
-              dur: nt.dur,
-              dot: !!nt.dot
-            });
-          });
-          measures.push(m);
-        });
-      });
+      var measures = jianpuRoadmap.exportMeasures(musicMeasures(current.rows));
 
       var out = {
         format: 'jianpu-editor',

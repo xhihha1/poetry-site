@@ -25,6 +25,7 @@ node tools/tests/tiles-rules.test.js
 python3 tools/build_offline_index.py && node tools/tests/offline.test.mjs .
 node tools/tests/score.test.mjs .
 node tools/tests/search.test.js
+node tools/tests/roadmap.test.js
 node tools/tests/lyrics.test.mjs .   # after build_offline_index.py
 ```
 
@@ -98,7 +99,8 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
 - `bible.html` — standalone minimal demo of the Markdown reader (same logic as the Bible-reader
   panel in `index.html`, not integrated with the tab shell).
 - `jianpu-editor.html` (desktop, text-syntax editor) and `jianpu-mobile.html` (phone, tap-to-edit
-  keypad) — standalone 簡譜 editors, spec in `SPEC.md`. Both are self-contained (parsing, SVG
+  keypad) — standalone 簡譜 editors, spec in `SPEC.md`. Both are self-contained except for
+  `script/jianpuRoadmap.js` (parsing, SVG
   rendering, Web Audio playback inline) and share the localStorage key `jianpu-editor:source-v1`
   and JSON export format, so they edit the same song. Reached from the ☰ menu (`#more-menu`) in
   `index.html`'s tab bar.
@@ -112,7 +114,13 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   numpy/scipy/pillow; prints ✓ when beats and syllable counts check out) writes note text, and
   `tools/build_jianpu.mjs` turns the songs listed in `tools/jianpu_headers.json` (key, time, tempo,
   checked by eye) into JSON without overwriting existing files (`jianpu_fixes.json`: book misprints). Low/high octave dots are not
-  covered by its checks. Triplets and repeats are recognized, but the editors don't support them.
+  covered by its checks. Triplets, repeats, endings and D.C.
+  are written in the editors' syntax (SPEC.md §4.3). `jianpu_fixes.json` also holds slurs the
+  book leaves out inside triplets; `checkedByEye` in `build_jianpu.mjs` lists songs whose
+  lyrics text can't confirm the note count.
+- `script/jianpuRoadmap.js` — playing order of repeats, endings, Fine/D.C., triplets and ties
+  (pure, runs under node). Shared by `script/songScore.js`, both editors and `build_jianpu.mjs`;
+  the JSON's `measures` have repeats written out, so `jianpuPlayer.js` knows nothing of them.
 - Lyrics: a song JSON's `source` may contain lyric lines `w1: …`, `w2: …` (one per verse). The
   editors only keep them (desktop skips them when parsing notes; mobile stores them as a
   `lyrics` line and writes them back). `script/songScore.js` parses `source` itself (notes,

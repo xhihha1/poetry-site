@@ -10,6 +10,7 @@
 // only needs typing once. Playback highlights the note and syllable, and tapping
 // either one plays from there.
 var songScore = (function () {
+  var roadmap = typeof jianpuRoadmap !== 'undefined' ? jianpuRoadmap : require('./jianpuRoadmap.js');
   var HEADER = /^(title|number|key|time|tempo)\s*:\s*(.*)$/i;
   var LYRIC = /^w(\d*)\s*[:：]\s*(.*)$/i;
   var PUNCT = /[\s，。、；：！？「」『』（）《》〈〉〔〕…—～．☆,.;:!?"'`()\[\]\-]/;
@@ -17,10 +18,8 @@ var songScore = (function () {
 
   function parseToken(tok) {
     var s = tok;
-    var slurStart = false, slurEnd = false;
-    if (s.charAt(0) === '(') { slurStart = true; s = s.slice(1); }
-    if (s.charAt(s.length - 1) === ')') { slurEnd = true; s = s.slice(0, -1); }
-    var m = /^([#bn])?([0-7])([',._=]*)$/.exec(s);
+    var marks = roadmap.strip(s);
+    var m = /^([#bn])?([0-7])([',._=]*)$/.exec(marks.core);
     if (!m) return null;
     var up = 0, down = 0, dot = false, under = 0, sixteen = false;
     for (var i = 0; i < m[3].length; i++) {
@@ -36,7 +35,7 @@ var songScore = (function () {
     return {
       n: n, acc: n === 0 ? null : (m[1] || null), oct: n === 0 ? 0 : up - down,
       dur: dot ? base * 1.5 : base, dot: dot, lines: sixteen ? 2 : Math.min(under, 2),
-      slurStart: slurStart, slurEnd: slurEnd
+      slurStart: marks.slurStart, slurEnd: marks.slurEnd, triStart: marks.triStart, triEnd: marks.triEnd
     };
   }
 
@@ -56,10 +55,11 @@ var songScore = (function () {
   }
 
   // source text -> { header, rows, notes, slots, verses }
-  //   rows:  [{type:'label', text} | {type:'music', measures: [[cell]]}]
-  //   cells: {kind:'note'|'dash', note?}  (tie duplicates and dashes are display only)
-  //   notes: every sounding note/rest in play order (what jianpuPlayer counts)
+  //   rows:  [{type:'label', text} | {type:'music', measures: [measure]}], measures as in
+  //          jianpuRoadmap.scan plus cells: {kind:'note'|'rest'|'dash', note?, dur, tied?}
+  //   notes: every sounding note/rest as written (repeats once)
   //   slots: indexes into notes that take a syllable
+  //   measures: all measures, for jianpuRoadmap
   function parse(source) {
     var lines = source.replace(/\r\n/g, '\n').split('\n');
     var header = { key: 'C', time: '4/4', tempo: 72 };
@@ -77,6 +77,8 @@ var songScore = (function () {
     var tie = false;
     var inSlur = false;
 
+    var tri = false;
+    var music = [];           // token arrays of the music rows
     for (; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) continue;
@@ -88,43 +90,87 @@ var songScore = (function () {
       }
       if (line.charAt(0) === '#' && !/[0-9]/.test(line.charAt(1) || '')) {
         rows.push({ type: 'label', text: line.replace(/^#\s*/, '') });
-        last = null;
-        tie = false;
         continue;
       }
-      var measures = [[]];
-      line.replace(/(\|\|?)/g, ' $1 ').trim().split(/\s+/).forEach(function (tok) {
-        if (tok === '|' || tok === '||') { measures.push([]); return; }
-        var cells = measures[measures.length - 1];
-        if (tok === '-') {
-          if (last) { last.dur += 1; cells.push({ kind: 'dash' }); }
-          return;
-        }
-        if (tok === '~') { tie = true; return; }
-        var p = parseToken(tok);
-        if (!p) return;
-        if (tie && last && p.n !== 0 && last.n === p.n && last.acc === p.acc && last.oct === p.oct) {
-          last.dur += p.dur;
-          cells.push({ kind: 'note', note: p, tied: true });
-        } else {
-          p.slurCont = inSlur && !p.slurStart;
-          p.index = notes.length;
-          notes.push(p);
-          cells.push({ kind: 'note', note: p });
-          last = p;
-        }
-        if (p.slurStart) inSlur = true;
-        if (p.slurEnd) inSlur = false;
-        tie = false;
-      });
-      rows.push({ type: 'music', measures: measures.filter(function (m) { return m.length; }) });
+      music.push(roadmap.tokenize(line));
+      rows.push({ type: 'music', measures: null });
     }
+
+    var scanned = roadmap.scan(music);
+    rows.forEach(function (row) {
+      if (row.type === 'label') { last = null; tie = false; return; }
+      row.measures = scanned.shift().filter(function (m) { return m.tokens.length; });
+      row.measures.forEach(function (m) {
+        m.cells = [];
+        m.tokens.forEach(function (it) {
+          if (it.tok === '-') {
+            if (last) { last.dur += 1; m.cells.push({ kind: 'dash', dur: 1 }); }
+            return;
+          }
+          if (it.tok === '~') { tie = true; return; }
+          var p = parseToken(it.tok);
+          if (!p) return;
+          if (p.triStart) tri = true;
+          p.tri = tri;
+          if (tri) p.dur *= 2 / 3;
+          if (p.triEnd) tri = false;
+          var cell = { kind: p.n === 0 ? 'rest' : 'note', note: p, n: p.n, acc: p.acc, oct: p.oct, dur: p.dur, dot: p.dot, tied: tie };
+          var same = last && last.n === p.n && last.acc === p.acc && last.oct === p.oct;
+          // a tie into a later ending comes from before the first one, not from the note printed last
+          if (tie && p.n !== 0 && (same || m.endingStart && !m.cells.length)) {
+            if (same && !m.endingStart) last.dur += p.dur;
+            p.index = last ? last.index : 0;
+          } else {
+            cell.tied = false;
+            p.slurCont = inSlur && !p.slurStart;
+            p.index = notes.length;
+            notes.push(p);
+            last = p;
+          }
+          m.cells.push(cell);
+          if (p.slurStart) inSlur = true;
+          if (p.slurEnd) inSlur = false;
+          tie = false;
+        });
+      });
+    });
+    var measures = rows.reduce(function (all, r) { return r.type === 'music' ? all.concat(r.measures) : all; }, []);
 
     var slots = [];
     notes.forEach(function (n) {
       if (n.n !== 0 && !n.slurCont) { n.slot = slots.length; slots.push(n.index); }
     });
-    return { header: header, rows: rows, notes: notes, slots: slots, verses: verses.filter(Boolean) };
+    return { header: header, rows: rows, notes: notes, slots: slots, measures: measures, verses: verses.filter(Boolean) };
+  }
+
+  // What to play, and which syllable each sounding note takes. Lyrics fit the notes in one of
+  // two ways: one syllable per printed note, or (each: true) one per sung note, when the text
+  // writes a repeated part out twice. In the first case a repeat that starts with the song
+  // and has several verses means "sing the next verse" (byVerse).
+  function plan(score) {
+    var counted = [], seen = {}, total = 0;
+    function read(openingPasses) {
+      counted = [];
+      seen = {};
+      total = 0;
+      roadmap.sequence(score.measures, openingPasses).forEach(function (g) {
+        g.forEach(function (p) {
+          var note = score.notes[p.cell.note.index];
+          var occ = seen[note.index] = (seen[note.index] || 0) + 1;
+          var item = { n: p.n, acc: p.acc, oct: p.oct, dot: p.dot, dur: p.dur, index: note.index, pass: p.pass, occ: occ - 1, measure: p.index };
+          if (note.slot !== undefined && !p.cell.tied) item.sung = total++;
+          counted.push(item);
+        });
+      });
+    }
+    read();
+    var size = score.verses[0] ? score.verses[0].length : 0;
+    var each = total !== score.slots.length && size === total;
+    var opening = roadmap.openingRepeat(score.measures);
+    var numbered = score.measures.reduce(function (n, m) { return Math.max.apply(null, [n].concat(m.endings || [])); }, 0);
+    var byVerse = !each && score.verses.length > 1 && opening >= 0 && (!numbered || numbered === score.verses.length);
+    if (byVerse) read(score.verses.length);
+    return { items: counted, sungCount: total, each: each, byVerse: byVerse, opening: opening };
   }
 
   function hasLyrics(song) {
@@ -140,20 +186,25 @@ var songScore = (function () {
     var chorus = stanzas.filter(isChorus)[0];
     var verses = stanzas.filter(function (s) { return !isChorus(s); }).map(function (s) { return s[1]; });
     if (!verses.length) return null;
+    var score = parse(song.source);
+    // a song sung straight through, its stanzas following the repeats: one long verse
+    var all = verses.join('');
+    if (verses.length > 1 && !chorus && splitLyric(all).length === plan(score).sungCount) verses = [all];
     var size = splitLyric(verses[0]).length;
     if (verses.some(function (v) { return splitLyric(v).length !== size; })) return null;
     if (chorus) verses[0] += chorus[1];
-    if (splitLyric(verses[0]).length !== parse(song.source).slots.length) return null;
+    size = splitLyric(verses[0]).length;
+    if (size !== score.slots.length && size !== plan(score).sungCount) return null;
     return Object.assign({}, song, {
       source: song.source.replace(/^\s*w\d*\s*[:：].*$/gim, '') + '\n' + verses.map(function (v, i) { return 'w' + (i + 1) + ': ' + v; }).join('\n') + '\n'
     });
   }
 
-  // syllable for (verse, slot), and whether it was borrowed from verse 1
-  function syllable(score, v, slot) {
+  // syllable at position `at` of verse v, and whether it was borrowed from verse 1
+  function syllable(score, v, at) {
     var own = score.verses[v] || [];
-    if (slot < own.length) return { text: own[slot], own: true };
-    return { text: (score.verses[0] || [])[slot] || '', own: false };
+    if (at < own.length) return { text: own[at], own: true };
+    return { text: (score.verses[0] || [])[at] || '', own: false };
   }
 
   function noteHtml(n) {
@@ -169,11 +220,30 @@ var songScore = (function () {
   function render(container, song, player) {
     var score = parse(song.source);
     var verseCount = Math.max(1, score.verses.length);
+    var playing = plan(score);
+    var items = playing.items;
     var playSong = { key: score.header.key, time: score.header.time, tempo: song.tempo || score.header.tempo,
-      measures: [score.notes] };
+      measures: [items] };
     var noteEls = [];          // note index -> element
-    var sylEls = [];           // verse -> slot -> element
+    var sylEls = [];           // verse -> syllable position -> element
     for (var v = 0; v < verseCount; v++) sylEls.push([]);
+    // syllable positions of each note: one, or one per time it is sung
+    var positions = [];
+    items.forEach(function (it) {
+      if (it.sung === undefined) return;
+      var list = positions[it.index] = positions[it.index] || [];
+      if (playing.each) list.push(it.sung);
+      else if (!list.length) list.push(score.notes[it.index].slot);
+    });
+    // where to start for a note: the first time it sounds (in that verse / that time round)
+    function find(index, verse, time) {
+      var hit = -1;
+      items.forEach(function (it, k) {
+        if (it.index !== index) return;
+        if (hit < 0 || playing.byVerse && it.pass === verse + 1 && items[hit].pass !== verse + 1 || it.occ === time) hit = k;
+      });
+      return Math.max(hit, 0);
+    }
     var current = { verse: 0, playing: false, el: [] };
 
     container.innerHTML = '';
@@ -191,7 +261,7 @@ var songScore = (function () {
         var b = document.createElement('button');
         b.className = 'sc-verse';
         b.textContent = '第' + (v + 1) + '節';
-        b.addEventListener('click', function () { selectVerse(v); if (current.playing) start(v, 0); });
+        b.addEventListener('click', function () { selectVerse(v); if (current.playing) start(v, first(v)); });
         verseBtns.push(b);
         bar.appendChild(b);
       })(vb);
@@ -214,22 +284,40 @@ var songScore = (function () {
         sheet.appendChild(label);
         return;
       }
-      // how many lyric lines this row needs: verses that have their own words here
-      var rowVerses = 1;
-      row.measures.forEach(function (m) {
-        m.forEach(function (c) {
-          if (c.kind !== 'note' || c.tied || c.note.slot === undefined) return;
-          for (var v = verseCount - 1; v >= rowVerses; v--) {
-            if (syllable(score, v, c.note.slot).own) { rowVerses = v + 1; break; }
-          }
-        });
-      });
+      var triplet = [];
+      // the lyric lines this row needs: verses that have their own words here, and the words
+      // of the second time round where they differ from the first
+      var lyricLines = [];
+      for (var lv = 0; lv < verseCount; lv++) {
+        for (var time = 0; time < 9; time++) {
+          var needed = lv === 0 && time === 0, any = false;
+          row.measures.forEach(function (m) {
+            m.cells.forEach(function (c) {
+              var at = c.note && !c.tied && positions[c.note.index];
+              if (!at || at[time] === undefined) return;
+              any = true;
+              var s = syllable(score, lv, at[time]);
+              if (s.own && (time === 0 || s.text !== syllable(score, lv, at[0]).text)) needed = true;
+            });
+          });
+          if (needed) lyricLines.push({ verse: lv, time: time });
+          if (!any) break;
+        }
+      }
       var rowEl = document.createElement('div');
       rowEl.className = 'sc-row';
       row.measures.forEach(function (m) {
         var mEl = document.createElement('div');
-        mEl.className = 'sc-measure';
-        m.forEach(function (c) {
+        mEl.className = 'sc-measure' + (m.start ? ' sc-start' : '') + (m.end ? ' sc-end' : '') +
+          (m.bar === 'final' ? ' sc-final' : m.bar === 'split' ? ' sc-split' : '') + (m.endings ? ' sc-ending' : '') + (m.endingStart ? ' sc-ending-first' : '');
+        var above = (m.endingStart ? m.endings.join('.') + '.' : '') + (m.fine ? ' Fine' : '') + (m.dc ? ' D.C.' : '');
+        if (above) {
+          var mark = document.createElement('span');
+          mark.className = 'sc-mark';
+          mark.textContent = above.trim();
+          mEl.appendChild(mark);
+        }
+        m.cells.forEach(function (c) {
           var cell = document.createElement('div');
           cell.className = 'sc-cell';
           var head = document.createElement('div');
@@ -237,27 +325,36 @@ var songScore = (function () {
           if (c.kind === 'dash') head.innerHTML = '<span class="sc-oct"></span><span class="sc-num">–</span><span class="sc-oct"></span>';
           else head.innerHTML = noteHtml(c.note);
           cell.appendChild(head);
-          var n = c.kind === 'note' && !c.tied ? c.note : null;
+          if (c.note && c.note.tri) cell.classList.add('sc-tri');
+          if (c.note && c.note.triStart) { cell.classList.add('sc-tri-first'); triplet = []; }
+          if (c.note && c.note.tri) triplet.push(cell);
+          if (c.note && c.note.triEnd) {
+            cell.classList.add('sc-tri-last');
+            var three = document.createElement('i');
+            three.className = 'sc-three';
+            three.textContent = '3';
+            triplet[triplet.length >> 1].appendChild(three);
+          }
+          var n = c.note && !c.tied ? c.note : null;
           if (n) {
             noteEls[n.index] = head;
-            head.addEventListener('click', function () { start(current.verse, n.index); });
+            head.addEventListener('click', function () { start(current.verse, find(n.index, current.verse, 0)); });
           }
-          for (var v = 0; v < rowVerses; v++) {
+          lyricLines.forEach(function (ln) {
             var syl = document.createElement('div');
             syl.className = 'sc-syl';
-            if (n && n.slot !== undefined) {
-              var s = syllable(score, v, n.slot);
+            var at = n && positions[n.index] && positions[n.index][ln.time];
+            if (at !== undefined && at !== null) {
+              var s = syllable(score, ln.verse, at);
               // a borrowed line (chorus) is shown once, on the first verse's row
-              if (s.own || v === 0) {
+              if (s.own || ln.verse === 0) {
                 syl.textContent = s.text;
-                (function (v, n) {
-                  syl.addEventListener('click', function () { selectVerse(v); start(v, n.index); });
-                })(v, n);
+                syl.addEventListener('click', function () { selectVerse(ln.verse); start(ln.verse, find(n.index, ln.verse, ln.time)); });
               }
-              sylEls[v][n.slot] = syl;
+              sylEls[ln.verse][at] = syl;
             }
             cell.appendChild(syl);
-          }
+          });
           mEl.appendChild(cell);
         });
         rowEl.appendChild(mEl);
@@ -275,17 +372,19 @@ var songScore = (function () {
       current.el = [];
     }
 
-    function highlight(index) {
+    function highlight(k) {
       clearHighlight();
-      var n = score.notes[index];
-      var els = [noteEls[index]];
+      var it = items[k];
+      if (playing.byVerse && it.measure >= playing.opening && it.pass > current.verse + 1) selectVerse(it.pass - 1);
+      var els = [noteEls[it.index]];
       // during a slur keep the syllable of the note that started it lit
-      var k = index;
-      while (k > 0 && score.notes[k].slot === undefined && score.notes[k].slurCont) k--;
-      var slot = score.notes[k].slot;
-      if (slot !== undefined && n.n !== 0) {
-        var s = syllable(score, current.verse, slot);
-        els.push(s.own ? sylEls[current.verse][slot] : sylEls[0][slot]);
+      while (k > 0 && items[k].sung === undefined && score.notes[items[k].index].slurCont) k--;
+      if (items[k].sung !== undefined && it.n !== 0) {
+        var list = positions[items[k].index];
+        var at = playing.each ? items[k].sung : list[0];
+        var v = syllable(score, current.verse, at).own ? current.verse : 0;
+        // the same words the second time round are shown once
+        els.push(sylEls[v][at] || sylEls[v][list[0]]);
       }
       els.forEach(function (el) {
         if (!el) return;
@@ -301,6 +400,13 @@ var songScore = (function () {
       playBtn.classList.toggle('playing', on);
     }
 
+    // a verse sung on a repeat starts where that time round starts
+    function first(verse) {
+      if (!playing.byVerse || !verse) return 0;
+      for (var k = 0; k < items.length; k++) if (items[k].pass === verse + 1) return k;
+      return 0;
+    }
+
     function start(verse, index) {
       selectVerse(verse);
       // play() first stops what was playing, which runs the old onEnd; mark playing after
@@ -313,19 +419,19 @@ var songScore = (function () {
           clearHighlight();
           setPlaying(false);
           // sing on through the remaining verses
-          if (finished && current.verse < verseCount - 1) start(current.verse + 1, 0);
+          if (finished && !playing.byVerse && current.verse < verseCount - 1) start(current.verse + 1, 0);
         }
       });
     }
 
     playBtn.addEventListener('click', function () {
       if (current.playing) player.stop();
-      else start(current.verse, 0);
+      else start(current.verse, first(current.verse));
     });
     selectVerse(0);
   }
 
-  return { parse: parse, hasLyrics: hasLyrics, withLyrics: withLyrics, render: render };
+  return { parse: parse, plan: plan, hasLyrics: hasLyrics, withLyrics: withLyrics, render: render };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = songScore;
