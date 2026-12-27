@@ -114,14 +114,18 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   by `script/jianpuPlayer.js`, which plays the JSON's `measures` field (no notation parsing). The
   mobile editor opens songs from here (`?song=D_178` or its 詩歌庫 sheet); both editors load
   `D_178.json` as the first-visit example.
-  Most `jianpu/D/`, `jianpu/N/` and `jianpu/B/` files were read from the song images locally: `tools/jianpu_ocr.py` (needs
+  Most `jianpu/` files (all five books) were read from the song images locally: `tools/jianpu_ocr.py` (needs
   numpy/scipy/pillow; prints ✓ when beats and syllable counts check out) writes note text, and
   `tools/build_jianpu.mjs` turns the songs listed in `tools/jianpu_headers.json` (key, time, tempo,
   checked by eye) into JSON without overwriting existing files (`jianpu_fixes.json`: book misprints). Low/high octave dots are not
   covered by its checks. D.S. and key changes are not supported (leave those songs out). Triplets, repeats, endings and D.C.
   are written in the editors' syntax (SPEC.md §4.3). `jianpu_fixes.json` also holds slurs the
   book leaves out inside triplets; `checkedByEye` in `build_jianpu.mjs` lists songs whose
-  lyrics text can't confirm the note count.
+  lyrics text can't confirm the note count. Books X and L have no lyrics text at all: their titles
+  are in `tools/jianpu_titles.json`, only the first page of a song is read (`-1`, `-2` are the
+  same song in another key or language; same for the Capo pages of N), and `align_check` in the
+  OCR compares each note with the characters printed under it instead. Where lyrics sit tight
+  under the notes, the top of a character can pass for a low octave dot: look at those by eye.
 - `script/jianpuRoadmap.js` — playing order of repeats, endings, Fine/D.C., triplets and ties
   (pure, runs under node). Shared by `script/songScore.js`, both editors and `build_jianpu.mjs`;
   the JSON's `measures` have repeats written out, so `jianpuPlayer.js` knows nothing of them.
@@ -137,7 +141,7 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   play order — keep songScore's note list and jianpuPlayer's counting in sync.
 - Lyric search and lyrics text (books D/B/N): `tools/build_lyrics.py` writes two files.
   `lyrics/search-index.json` (committed, in the service worker's `SHELL`) has titles and hashed
-  character pairs only; `script/songSearch.js` (pure, runs under node) searches it for the 搜尋
+  character pairs only (X/L: titles only); `script/songSearch.js` (pure, runs under node) searches it for the 搜尋
   tab (`search-page`). `lyrics-private/lyrics.json` (gitignored) is the full text: the user
   imports it in `apps/offline.html`, `script/lyricsStore.js` keeps it in the `my-lyrics` cache on
   that device, and `renderSongLyrics()` in `index.html` shows it under the images unless the song

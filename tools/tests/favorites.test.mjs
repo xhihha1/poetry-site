@@ -72,8 +72,8 @@ try {
   }
   await shot('song');
   r = await list();
-  check('five books listed, newest first', r.rows.length === 5 && r.rows[0] === '新詩藍 1' && r.rows[4].startsWith('大本 178') && !r.more && r.star === 'hidden', r);
-  check('titles shown for D/B/N', r.rows[3] === '補充 1開口讚美', r);
+  check('five books listed, newest first', r.rows.length === 5 && r.rows[0].startsWith('新詩藍 1') && r.rows[4].startsWith('大本 178') && !r.more && r.star === 'hidden', r);
+  check('titles shown, X and L too', r.rows[3] === '補充 1開口讚美' && r.rows[1] === '新詩紅 1歡迎你', r);
   await shot('list');
 
   await load('/index.html');

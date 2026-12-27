@@ -24,7 +24,8 @@ from PIL import Image
 from scipy import ndimage
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BOOKS = {'D': ('shi_ge', 3), 'B': ('bu_chong_ben', 4), 'N': ('xin_ge_song_yong', 3)}
+BOOKS = {'D': ('shi_ge', 3), 'B': ('bu_chong_ben', 4), 'N': ('xin_ge_song_yong', 3),
+         'X': ('hong_ben', 3), 'L': ('lan_ben', 3)}
 GLYPHS = os.path.join(ROOT, 'tools', 'jianpu_glyphs.json')
 INK = 90            # darkness (0-255) that counts as ink
 BAR = 24            # barline height
@@ -215,6 +216,11 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
             dots.append(b)
         elif b.y0 <= -2 and b.y1 <= 5 and b.h <= 9 and (b.w >= 9 or b.w >= 7 and b.h <= 4 and b.y0 >= -3):
             arcs.append(b)
+        elif b.y0 == -1 and b.y1 <= 5 and b.h <= 6 and b.w >= 14:
+            arcs.append(b)          # set a little lower
+        elif b.y0 <= -4 and b.y1 <= -1 and 6 <= b.w <= 10 and 3 <= b.h <= 5 and \
+                any(o.h >= 15 and 17 <= o.y1 <= 24 and o.w <= 11 and abs(o.cx - b.cx) <= 2 for o in row):
+            continue                # a fermata over a high note, touching nothing
         elif b.y0 <= -4 and b.y1 <= 4 and 4 <= b.w <= 8 and 6 <= b.h <= 10:
             threes.append(b)
         elif b.y0 <= 3 and b.y1 <= 13 and 3 <= b.w <= 7 and 7 <= b.h <= 13:
@@ -259,14 +265,11 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         for n in out:
             if l.x0 - 2 <= n['x'] <= l.x1 + 2 and 1 <= l.y0 - n['base'] <= 6:
                 n['lines'] += 1
-    for n in out:
-        if low_dot(dark, n, top, dots):
-            n['oct'] -= 1
     repeat = []
     for b in dots:
         if b.y0 >= 19:
             continue                # low dots are looked up per note, below
-        if b.y1 <= 7:
+        if b.y1 <= 8:
             if b.w * b.h < 2:
                 continue            # the tip of an arc
             n = nearest(b.cx, 2.5)
@@ -286,6 +289,9 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
                 problems.append('%s: 多出的附點 %r' % (where, b))
         elif not any(abs(r.cx - b.cx) < 9 for r in bars):
             problems.append('%s: 多出的點 %r' % (where, b))
+    for n in out:                   # under a high note it can only be the top of a character
+        if n['oct'] <= 0 and low_dot(dark, n, top, dots):
+            n['oct'] -= 1
     for b in dashes:
         prev = [n for n in out if n['x'] < b.x0]
         if prev:
@@ -412,7 +418,8 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         measures.append(cur)
     closed = bool(marks) and marks[-1][0] > out[-1]['x']
     seps.append(sign(marks[-1]) if closed else '')
-    return {'measures': measures, 'closed': closed, 'seps': seps, 'opening': opening, 'open': arcs_open}
+    return {'measures': measures, 'closed': closed, 'seps': seps, 'opening': opening, 'open': arcs_open,
+            'dark': dark, 'top': top}
 
 
 def endings(dark, all_boxes, top, out, problems, where):
@@ -592,6 +599,73 @@ def slots(rows):
     return count
 
 
+def lyric_chars(dark, top, bottom, left):
+    """x centres of the characters in each line of lyrics between a note row and the next."""
+    part = dark[top + 30:bottom, :] > INK
+    ys = part[:, left:].any(1)
+    lines, start = [], None
+    for y, on in enumerate(list(ys) + [False]):
+        if on and start is None:
+            start = y
+        elif not on and start is not None:
+            if y - start >= 10:
+                lines.append((start, y))
+            start = None
+    out = []
+    for a, b in lines:
+        for k in range(max(1, round((b - a) / 25))):    # lines that touch
+            n = max(1, round((b - a) / 25))
+            strip = part[a + (b - a) * k // n:a + (b - a) * (k + 1) // n]
+            cols = strip.any(0)
+            runs, x = [], 0
+            while x < len(cols):
+                if cols[x]:
+                    e = x
+                    while e < len(cols) and cols[e]:
+                        e += 1
+                    runs.append([x, e])
+                    x = e
+                x += 1
+            cells = []
+            for r in runs:          # radicals side by side make one character
+                if cells and r[1] - cells[-1][0] <= 19:
+                    cells[-1][1] = r[1]
+                else:
+                    cells.append(list(r))
+            line = []
+            for x0, x1 in cells:
+                m = max(1, round((x1 - x0) / 18.5))
+                for i in range(m):
+                    p, q = x0 + (x1 - x0) * i / m, x0 + (x1 - x0) * (i + 1) / m
+                    rows_on = np.where(strip[:, int(p):int(q) + 1].any(1))[0]
+                    if q - p >= 9 and rows_on[-1] - rows_on[0] >= 8 or m == 1 and q - p >= 12:
+                        line.append((p + q) / 2)
+            out.append(line)
+    return [l for l in out if len(l) >= 2 or out == [l]]
+
+
+def align_check(rows):
+    """Compares the notes with the characters printed under them, without any lyrics text:
+    -> [notes that need a syllable but have none in any verse, notes that take none but have one
+    in every verse, characters under no note], as (row, x)."""
+    empty, extra, stray = [], [], []
+    inside = False
+    for i, r in enumerate(rows):
+        need, rest = [], []
+        for m in r['measures']:
+            for n in m:
+                (need if n['n'] and not n['tie'] and (not inside or n['slur0']) else rest).append(n['x'])
+                inside = (inside or n['slur0']) and not n['slur1']
+        nxt = rows[i + 1] if i + 1 < len(rows) and rows[i + 1]['dark'] is r['dark'] else None
+        lines = lyric_chars(r['dark'], r['top'], nxt['top'] - 12 if nxt and nxt['top'] > r['top'] else r['top'] + 160,
+                            int(min(need + rest) - 12))
+        near = lambda x, xs, d: any(abs(x - y) <= d for y in xs)
+        empty += [(i + 1, round(x)) for x in need if not any(near(x, l, 9) for l in lines)]
+        extra += [(i + 1, round(x)) for x in rest if lines and all(near(x, l, 4) for l in lines)]
+        stray += [(i + 1, round(x)) for l in lines[:1] for x in l if x > min(need + rest) - 9 and not near(x, need, 10)]
+    return empty, extra, stray
+
+
 def syllables(stanzas):
     han = lambda t: len(re.findall('[\u4e00-\u9fff]', t))
     verse = next((han(t) for l, t in stanzas if l != '副歌'), 0)
@@ -629,7 +703,9 @@ def main():
     for p in first:
         key = os.path.basename(p)[:-5]
         rows, problems = [], []
-        for q in [p] + sorted(x for x in pages if os.path.basename(x).startswith(key + '-')):
+        # in 紅本 and 藍本 the further pages are the same song in another key or language
+        more = [] if args.book in 'XL' else sorted(x for x in pages if os.path.basename(x).startswith(key + '-'))
+        for q in [p] + more:
             r, pr = read_song(q, glyphs)
             if rows and source(r) == source(rows):
                 continue            # the same song again, with other chords
@@ -641,10 +717,13 @@ def main():
         tri = any(n['tri'] for r in rows for m in r['measures'] for n in m)
         rep = any(':' in s for r in rows for s in r['seps'])
         ok = bool(rows) and not problems and not bad
+        empty, extra, stray = align_check(rows)
         good += ok and have == want
         print('%s %s 拍數 %d/%d 小節對（每小節 %g 拍）  配字 %d / 歌詞 %d%s%s' % (
             key, '✓' if ok and have == want else '○' if ok else '✗', total - len(bad), total, beats, have, want,
             ('  三連音' if tri else '') + ('  有反覆（字數由 build_jianpu.mjs 檢查）' if rep else ''), ('  不對的小節 %s' % bad) if bad else ''))
+        if key not in lyrics or have != want:
+            print('     圖上對字：缺字 %s 多字 %s 無音的字 %s' % (empty, extra, stray))
         for x in problems[:6]:
             print('     ' + x)
         if len(first) == 1:

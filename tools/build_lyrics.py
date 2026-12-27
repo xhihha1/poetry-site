@@ -152,6 +152,11 @@ def main():
             lyrics[key] = [title, stanzas]
             used += 1
         print('%s: %d songs; no image: %s; no lyrics: %s' % (code, used, no_image or '-', empty or '-'))
+    # 新詩紅本 and 藍本: titles only, typed in from the images
+    with open(os.path.join(ROOT, 'tools', 'jianpu_titles.json'), encoding='utf-8') as f:
+        for key, title in json.load(f).items():
+            t = fold(title)
+            index.append([key, title, pack({pair_hash(t[i:i + 2]) for i in range(len(t) - 1)})])
     write('lyrics/search-index.json', {'version': 1, 'bits': HASH_BITS, 'fold': FOLD, 'songs': index})
     write('lyrics-private/lyrics.json', {'format': 'poetry-lyrics', 'version': 1, 'songs': lyrics})
 

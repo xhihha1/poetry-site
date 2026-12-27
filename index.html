@@ -741,7 +741,7 @@
       }
       const words = songSearch.terms(searchIndex, field.value);
       if (!words.length) {
-        info.textContent = '輸入歌名或記得的歌詞，可搜尋大本、補充本、新歌頌詠。';
+        info.textContent = '輸入歌名或記得的歌詞，可搜尋大本、補充本、新歌頌詠；紅本、藍本只能搜尋歌名。';
         return;
       }
       if (!myLyrics && words.every(function (w) { return w.length < 2; })) {
