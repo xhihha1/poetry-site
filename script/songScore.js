@@ -131,10 +131,10 @@ var songScore = (function () {
   }
 
   // A copy of `song` with lyric lines made from lyrics imported on this device
-  // ([[label, text], ...], chorus labelled 副歌), or null when the song already has its
-  // own or when the characters don't fit the notes one to one.
+  // ([[label, text], ...], chorus labelled 副歌), replacing any lines it came with; null
+  // when the characters don't fit the notes one to one.
   function withLyrics(song, stanzas) {
-    if (!song || typeof song.source !== 'string' || !stanzas || hasLyrics(song)) return null;
+    if (!song || typeof song.source !== 'string' || !stanzas) return null;
     var isChorus = function (s) { return s[0] === '副歌'; };
     var chorus = stanzas.filter(isChorus)[0];
     var verses = stanzas.filter(function (s) { return !isChorus(s); }).map(function (s) { return s[1]; });
@@ -144,7 +144,7 @@ var songScore = (function () {
     if (chorus) verses[0] += chorus[1];
     if (splitLyric(verses[0]).length !== parse(song.source).slots.length) return null;
     return Object.assign({}, song, {
-      source: song.source + '\n' + verses.map(function (v, i) { return 'w' + (i + 1) + ': ' + v; }).join('\n') + '\n'
+      source: song.source.replace(/^\s*w\d*\s*[:：].*$/gim, '') + '\n' + verses.map(function (v, i) { return 'w' + (i + 1) + ': ' + v; }).join('\n') + '\n'
     });
   }
 

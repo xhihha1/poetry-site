@@ -112,8 +112,8 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   editors only keep them (desktop skips them when parsing notes; mobile stores them as a
   `lyrics` line and writes them back). `script/songScore.js` parses `source` itself (notes,
   slurs, labels, lyrics — not the JSON's `measures`), and `index.html`'s `renderSongScore()` puts
-  the interactive score under the song images. A melody-only JSON borrows the lyrics imported on the
-  device when they fit the notes exactly (`songScore.withLyrics()`), else it shows notes only.
+  the interactive score under the song images. Lyrics imported on the device win over the JSON's
+  own `w` lines when they fit the notes exactly (`songScore.withLyrics()`).
   Syllables: one CJK char per note; rests and slur continuations get none; `_` = empty; a verse
   shorter than the melody borrows the rest from w1 (chorus written once). Playback goes through
   `jianpuPlayer.play(song, {startIndex, onNote, onEnd})`, where indexes count every note/rest in

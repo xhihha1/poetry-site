@@ -580,7 +580,7 @@
       return myLyrics && currentSong ? myLyrics[songKey(currentSong.book, currentSong.num)] : undefined;
     }
 
-    // The song JSON with its lyrics: its own lines, or else the imported ones when they fit
+    // The song JSON with its lyrics: the imported ones when they fit, or else its own lines
     function scoreSong () {
       const own = currentLyrics();
       return songScore.withLyrics(currentSongJson, own && own[1]) || currentSongJson;
@@ -598,6 +598,12 @@
       box.id = 'song-score';
       document.getElementById('book-song').appendChild(box);
       songScore.render(box, song, jianpuPlayer);
+      if (!myLyrics && !songScore.hasLyrics(song)) {
+        const note = document.createElement('p');
+        note.className = 'search-note';
+        note.innerHTML = '想在音符下面看到歌詞？到 <a href="./apps/offline.html#lyrics">離線詩歌</a> 匯入歌詞檔。';
+        box.appendChild(note);
+      }
     }
 
     // Search by title or lyrics (script/songSearch.js). The index is fetched the first

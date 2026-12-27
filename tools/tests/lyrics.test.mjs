@@ -59,7 +59,7 @@ const search = (q) => evaluate(`
 const open = (book, num) => evaluate(`await openSong('${book}', ${num}); await new Promise(r => setTimeout(r, 500));
   return { imgs: document.querySelectorAll('#book-song img').length, text: document.getElementById('song-lyrics')?.innerText || null,
     last: document.getElementById('book-song').lastElementChild.id, html: document.querySelectorAll('#song-lyrics b').length,
-    score: !!document.getElementById('song-score') };`);
+    score: !!document.getElementById('song-score'), hint: !!document.querySelector('#song-score .search-note') };`);
 const importFile = (text) => evaluate(`
   const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(text)}], 'lyrics.json'));
   const input = document.getElementById('lyricsFile'); input.files = dt.files; input.dispatchEvent(new Event('change'));
@@ -76,7 +76,7 @@ try {
   let r = await search('神聖愛筵');
   check('search works without imported lyrics', r.hits.some((h) => h.includes('大本詩歌 178')) && r.note, r);
   r = await open('N', 81);
-  check('簡譜 without lyrics still shows a playable score', r.score && r.text === null, r);
+  check('簡譜 without lyrics still shows a playable score', r.score && r.text === null && r.hint, r);
   r = await open('D', 1);
   check('no lyrics text before importing', r.imgs > 0 && r.text === null, r);
 
@@ -96,6 +96,13 @@ try {
   r = await open('D', 178);
   check('song with interactive score shows no second copy', r.score && r.text === null, r);
 
+  if (LYRICS) {
+    r = await evaluate(`const want = myLyrics.D_178[1].filter(s => s[0] !== '副歌').map(s => s[1]);
+      const got = songScore.parse(scoreSong().source).verses.map(v => v.join(''));
+      const han = t => songSearch.terms({ fold: {} }, t).join('');
+      return { verses: got.length, same: want.every((t, i) => got[i].startsWith(han(t))) };`);
+    check('imported lyrics win over the ones in the JSON', r.verses === 4 && r.same, r);
+  }
   r = await open('N', 81);
   check('melody-only 簡譜 takes the imported lyrics', LYRICS ? r.score && r.text === null : r.score && !!r.text, r);
   if (LYRICS) {
