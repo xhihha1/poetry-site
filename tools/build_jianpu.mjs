@@ -49,11 +49,11 @@ for (const [key, [k, time, tempo = 72]] of Object.entries(headers)) {
   const song = { format: 'jianpu-editor', version: 1, book, title, number, key: k, time, tempo, source };
   const score = songScore.parse(source);
   song.measures = roadmap.exportMeasures(score.measures); // repeats written out
-  // the first verse and chorus must fit; when only a later verse has more or fewer characters,
+  // one whole verse (with the chorus) must fit; when other verses have more or fewer characters,
   // the song page shows the lyrics as plain text below the score instead of under the notes
   const chorus = stanzas.find((s) => s[0] === '副歌');
-  const fits = songScore.withLyrics(song, stanzas) ||
-    songScore.withLyrics(song, chorus ? [stanzas[0], chorus] : [stanzas[0]]);
+  const fits = songScore.withLyrics(song, stanzas) || stanzas.some((s) => s !== chorus &&
+    songScore.withLyrics(song, chorus ? [s, chorus] : [s]));
   if (!fits && !checkedByEye.has(key)) {
     console.log(key, 'lyrics do not fit the notes: not written');
     bad++;

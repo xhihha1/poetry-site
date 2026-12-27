@@ -169,6 +169,18 @@ def cusps(dark, a, top):
     return sorted(found)
 
 
+def carry(out, bars):
+    """An accidental holds for the same note until the barline."""
+    for i, n in enumerate(out):
+        for m in reversed(out[:i]):
+            if any(m['x'] < b.cx < n['x'] for b in bars):
+                break
+            if (m['n'], m['oct']) == (n['n'], n['oct']):
+                if n['acc'] is None and m['acc'] in ('#', 'b'):
+                    n['acc'] = m['acc']
+                break
+
+
 def read_row(dark, all_boxes, top, glyphs, problems, where):
     items = [b for b in all_boxes if top - 9 <= b.y0 and b.y1 <= top + 31 and b.x0 > 25]
     row = []
@@ -179,6 +191,15 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         r.y1 -= top
         row.append(r)
     row.sort(key=lambda b: b.x0)
+    # a label such as 副) set before the first note: the bracket is thin, but no barline
+    label = [b for b in row if b.x1 <= 45 and b.w <= 4 and 13 <= b.h <= 18 and 4 <= b.y0 <= 8 and b.y1 >= 20]
+    if label:
+        row = [b for b in row if b.x0 > label[-1].x1]
+    # a high 1 whose dot has run into the digit and a fermata above
+    for b in list(row):
+        if b.w <= 7 and 17 <= b.h <= 21 and -2 <= b.y0 <= 1 and 17 <= b.y1 <= 21:
+            b.y0 = b.y1 - 15
+            b.h = 15
 
     notes, bars, dashes, lines, dots, arcs, threes, sharps, other = [], [], [], [], [], [], [], [], []
     for b in row:
@@ -203,6 +224,8 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
 
     # a fermata (small arc with a dot in it) changes neither pitch nor counting
     fermatas = [a for a in arcs if a.w <= 10 and any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for d in dots)]
+    # ... over a high 1 its dot may have run into the digit's own
+    fermatas += [a for a in arcs if a not in fermatas and a.w <= 10 and any(n.h >= 15 and abs(n.cx - a.cx) <= 2 for n in notes)]
     arcs = [a for a in arcs if a not in fermatas]
     dots = [d for d in dots if not any(abs(d.cx - a.cx) <= 2 and a.y0 <= d.y0 <= a.y1 + 2 for a in fermatas)]
 
@@ -216,6 +239,8 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
     out = []
     for b in notes:
         d, score, margin = glyphs.read(patch(dark, b.x0, b.y1 + top, b.w))
+        if score < 0.7 and b.x0 <= 54 and any(c.x0 > b.x0 + 8 for c in notes):
+            continue                # a stroke of a label such as 副)
         if score < 0.8 or margin < 0.05:
             problems.append('%s x%d: 數字不確定（%s，%.2f）' % (where, b.x0, d, score))
         n = {'n': d, 'oct': 0, 'acc': None, 'dur': 1.0, 'dot': False, 'lines': 0, 'dash': 0, 'x': b.cx,
@@ -302,15 +327,7 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
         if group:
             group[0]['tri0'] = group[-1]['tri1'] = True
 
-    # an accidental holds for the same note until the barline
-    for i, n in enumerate(out):
-        for m in reversed(out[:i]):
-            if any(m['x'] < b.cx < n['x'] for b in bars):
-                break
-            if (m['n'], m['oct']) == (n['n'], n['oct']):
-                if n['acc'] is None and m['acc'] in ('#', 'b'):
-                    n['acc'] = m['acc']
-                break
+    carry(out, bars)
 
     endings(dark, all_boxes, top, out, problems, where)
 
@@ -345,6 +362,17 @@ def read_row(dark, all_boxes, top, glyphs, problems, where):
             if slurred:
                 slurred[0]['slur0'] = slurred[-1]['slur1'] = True
     for b in other:
+        if b.w <= 8 and b.h <= 4 and -3 <= b.y0 and b.y1 <= 3 and \
+                any(min(abs(b.x1 - a.x0), abs(b.x0 - a.x1), abs(b.x0 - a.x0), abs(b.x1 - a.x1)) <= 4 for a in arcs):
+            continue                # the loose tip of an arc
+        if 3 <= b.w <= 6 and 3 <= b.h <= 6 and 3 <= b.y0 <= 6:      # the bowl of a flat, its stem too pale
+            n = min((n for n in out if 0 <= n['x0'] - b.x1 <= 6), key=lambda n: n['x0'], default=None)
+            tries = [glyphs.accidental(dark, b.x0 + dx, b.y0 + top + dy) for dx in (-2, -1, 0, 1) for dy in range(-8, -2)]
+            a, score = max(tries, key=lambda t: t[1])
+            if n is not None and a == 'b' and score >= 0.6:
+                n['acc'] = 'b'
+                carry(out, bars)
+                continue
         if b.y0 >= 20 or b.y1 <= 2 and b.h <= 2:
             continue                # tops of the lyrics
         problems.append('%s: 看不懂的記號 %r' % (where, b))
@@ -512,30 +540,41 @@ def source(rows):
     return '\n'.join(out)
 
 
-def beats_check(rows, beats):
-    """Measures that do not fill the time signature (pickups may be split by a line end)."""
-    ms = []                         # [beats, closed, next to a repeat sign]
+def joined(rows):
+    """[beats, closed, next to a repeat sign, last of its row] per measure; one split by a line
+    end counts once."""
+    ms = []
     cut = False
     for r in rows:
         cut = cut or bool(r['opening'])
         if r['opening'] and ms:
-            ms[-1] = ms[-1][:2] + (True,)
+            ms[-1] = ms[-1][:2] + (True, ms[-1][3])
         for i, m in enumerate(r['measures']):
             total = sum(n['dur'] for n in m) + m[0].get('lead', 0)
             sep = r['seps'][i]
             if i == 0 and ms and not ms[-1][1] and not r['opening']:
-                ms[-1] = (ms[-1][0] + total, bool(sep), ms[-1][2] or ':' in sep)
+                ms[-1] = (ms[-1][0] + total, bool(sep), ms[-1][2] or ':' in sep, i == len(r['measures']) - 1)
             else:
-                ms.append((total, bool(sep), cut or ':' in sep))
+                ms.append((total, bool(sep), cut or ':' in sep, i == len(r['measures']) - 1))
             if sep:
                 cut = ':' in sep
-    if any(near for _, _, near in ms):
-        ms[-1] = ms[-1][:2] + (True,)   # the upbeat of a repeated part is taken from the end
-    bad = [i + 1 for i, (t, _, near) in enumerate(ms) if abs(t - beats) > 0.02 and not (near and t < beats)]
+    return ms
+
+
+def beats_check(rows, beats):
+    """Measures that do not fill the time signature."""
+    ms = joined(rows)
+    if any(m[2] for m in ms):
+        ms[-1] = ms[-1][:2] + (True, True)  # the upbeat of a repeated part is taken from the end
+    bad = [i + 1 for i, (t, _, near, _) in enumerate(ms) if abs(t - beats) > 0.02 and not (near and t < beats)]
     if bad and bad[0] == 1 and ms[0][0] < beats:
         bad = bad[1:]               # pickup at the start
         if bad and bad[-1] == len(ms) and abs(ms[-1][0] + ms[0][0] - beats) < 0.02:
             bad = bad[:-1]          # ... completed by the last measure
+    # the last line of the verse leaves room for the upbeat of the chorus
+    for i, m in enumerate(ms[:-1]):
+        if m[3] and i + 1 in bad and i + 2 in bad and abs(m[0] + ms[i + 1][0] - beats) < 0.02:
+            bad = [b for b in bad if b not in (i + 1, i + 2)]
     return bad, len(ms)
 
 
@@ -562,10 +601,9 @@ def syllables(stanzas):
 
 def guess_beats(rows):
     totals = {}
-    for r in rows:
-        for m in r['measures']:
-            t = round(sum(n['dur'] for n in m), 2)
-            totals[t] = totals.get(t, 0) + 1
+    for m in joined(rows)[1:] or joined(rows):
+        t = round(m[0], 2)
+        totals[t] = totals.get(t, 0) + 1
     return max(totals, key=totals.get) if totals else 4
 
 
