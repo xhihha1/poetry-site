@@ -21,6 +21,13 @@ assert.equal(sung('|: 1 | [1.2. 2 :| |: [3. 3 | 4 :|'), '1 2 1 2 1 3 4 3 4', 'an
 assert.equal(sung('1 | 2 Fine | 3 | D.C.'), '1 2 3 1 2');
 assert.equal(sung('|: 1 | [1. 2 Fine :| [2. 3 ] | 4 | D.C.'), '1 2 1 3 4 1 2', 'at D.C. the ending with Fine');
 
+assert.equal(sung('1 | 2 | 3 - Segno 4 | 5 Fine | 6 D.S. |'), '1 2 3 4 5 6 4 5', 'D.S. al Fine, Segno inside a bar');
+assert.equal(sung('1 | Segno 2 | 3 Fine D.S. ||'), '1 2 3 2 3', 'D.S. and Fine at the same bar');
+assert.equal(sung('1 | Segno 2 | [1.2. 3 Fine :| [3. 4 ] | 5 D.S. |'), '1 2 3 1 2 3 1 2 4 5 2 3', 'D.S. takes the ending with Fine');
+assert.equal(sung('1 | Segno 2 | [1. 3 D.S. ] [2. 4 ] | 5 ||'), '1 2 3 2 4 5', 'D.S. without Fine goes on to the end');
+assert.deepEqual(measures("1 | 1=F' 2 | 3").map((m) => m[0].key), [undefined, "F'", "F'"]);
+assert.deepEqual(['C', 'F', "F'", 'Bb,', 'x'].map(roadmap.keyRoot), [60, 65, 77, 58, 60]);
+
 assert.deepEqual(durs('{1_ 2_ 3_} {1 2 3} 5'), [[1 / 3, 1 / 3, 1 / 3, 2 / 3, 2 / 3, 2 / 3, 1].map((d) => Math.round(d * 1e6) / 1e6)]);
 assert.deepEqual(durs('(3. {4__ 5__ 4__}) 3 1'), [[1.5, 0.166667, 0.166667, 0.166667, 1, 1]]);
 assert.deepEqual(durs('1 - | [1. ~ 1 - :| [2. ~ 1 ||'), [[4], [], [3], []], 'a tie into either ending');
@@ -38,7 +45,7 @@ for (const book of fs.readdirSync(root).filter((d) => d.length === 1)) {
   for (const file of fs.readdirSync(path.join(root, book)).filter((f) => f.endsWith('.json'))) {
     const song = JSON.parse(fs.readFileSync(path.join(root, book, file), 'utf8'));
     const now = roadmap.exportMeasures(songScore.parse(song.source).measures);
-    const bare = (ms) => ms.map((m) => m.map((n) => [n.n, n.oct, n.acc || null, n.dur]));
+    const bare = (ms) => ms.map((m) => m.map((n) => [n.n, n.oct, n.acc || null, n.dur, n.key || null]));
     assert.deepEqual(bare(now), bare(song.measures), file);
     songs++;
   }

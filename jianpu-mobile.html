@@ -489,6 +489,8 @@
         <button data-mark="]"><b>⌝</b>房子結束</button>
         <button data-mark="Fine"><b>Fine</b>結束處</button>
         <button data-mark="D.C."><b>D.C.</b>從頭反覆</button>
+        <button data-mark="Segno"><b>Segno</b>記號處</button>
+        <button data-mark="D.S."><b>D.S.</b>從 Segno 反覆</button>
         <button data-tri="three"><b>³</b>前三音三連音</button>
         <button data-tri="triStart"><b>³⌜</b>三連音起</button>
         <button data-tri="triEnd"><b>⌝³</b>三連音止</button>
@@ -515,6 +517,7 @@
 
   <div id="toast" hidden></div>
 
+  <script src="./script/pianoVoice.js"></script>
   <script src="./script/jianpuRoadmap.js"></script>
   <script>
   (function () {
@@ -793,12 +796,10 @@
     function fmtBeats(b) { return String(Math.round(b * 100) / 100); }
 
     function noteMidi(header, transpose, p) {
-      var root = KEY_TO_MIDI[header.key] != null ? KEY_TO_MIDI[header.key] : 60;
+      var root = jianpuRoadmap.keyRoot(p.key || header.key);
       var accOffset = p.acc === '#' ? 1 : p.acc === 'b' ? -1 : 0;
       return root + (DEGREE_SEMITONE[p.n] || 0) + accOffset + 12 * p.oct + transpose;
     }
-
-    function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 
     function actualKeyName(header, transpose) {
       var root = KEY_TO_MIDI[header.key] != null ? KEY_TO_MIDI[header.key] : 60;
@@ -1300,7 +1301,7 @@
         return;
       }
       if (it.kind === 'ending') return;
-      if (it.kind === 'close' || it.kind === 'fine' || it.kind === 'dc') {
+      if (it.kind === 'close' || /^(fine|dc|ds|segno|key)$/.test(it.kind)) {
         svg.appendChild(svgEl('text', { x: cx, y: it.kind === 'close' ? 14 : BASE_Y, 'text-anchor': 'middle', class: 'mark-text' }, it.kind === 'close' ? '⌝' : it.tok));
         return;
       }
@@ -1383,7 +1384,7 @@
     // ---------------------------------------------------------------------
 
     var audioCtx = null;
-    var activeOscillators = [];
+    var piano = null;
     var rafHandle = null;
     var isPlaying = false;
 
@@ -1391,33 +1392,22 @@
       if (!audioCtx) {
         var Ctx = window.AudioContext || window.webkitAudioContext;
         audioCtx = new Ctx();
+        piano = pianoVoice.create(audioCtx);
       }
       if (audioCtx.state === 'suspended') audioCtx.resume();
       return audioCtx;
     }
 
-    function tone(ctx, midi, t0, dur, track) {
-      var osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = midiToFreq(midi);
-      var gain = ctx.createGain();
-      dur = Math.max(dur, 0.05);
-      var attack = 0.015;
-      var release = Math.min(0.08, dur * 0.3);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(0.5, t0 + attack);
-      gain.gain.setValueAtTime(0.5, Math.max(t0 + attack, t0 + dur - release));
-      gain.gain.linearRampToValueAtTime(0.0001, t0 + dur - 0.004);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.02);
-      if (track) activeOscillators.push(osc);
+    // One octave for the whole song, also when only a line or a note is played.
+    function songShift() {
+      return pianoVoice.octaveShift(buildEvents(an, musicLines(), transposeVal, 72)
+        .map(function (ev) { return { midi: ev.midi, dur: ev.durSec }; }));
     }
 
     function preview(p) {
       if (!previewOn || isPlaying) return;
       var ctx = ensureAudio();
-      tone(ctx, noteMidi(doc.header, transposeVal, p), ctx.currentTime + 0.01, 0.3, false);
+      piano.play(noteMidi(doc.header, transposeVal, p) + songShift(), ctx.currentTime + 0.01, 0.35);
     }
 
     function clearHighlight() {
@@ -1425,8 +1415,7 @@
     }
 
     function stopPlayback() {
-      activeOscillators.forEach(function (o) { try { o.stop(); } catch (e) { /* already stopped */ } });
-      activeOscillators = [];
+      if (piano) piano.stop();
       if (rafHandle) { cancelAnimationFrame(rafHandle); rafHandle = null; }
       clearHighlight();
       setPlaying(false);
@@ -1441,8 +1430,10 @@
       stopPlayback();
       if (!events.length) { toast('還沒有可以播放的音'); return; }
       var ctx = ensureAudio();
-      var startAt = ctx.currentTime + 0.05;
-      events.forEach(function (ev) { tone(ctx, ev.midi, startAt + ev.startSec, ev.durSec, true); });
+      var shift = songShift();
+      pianoVoice.prepare(events.map(function (ev) { return ev.midi + shift; }));
+      var startAt = ctx.currentTime + 0.08;
+      events.forEach(function (ev) { piano.play(ev.midi + shift, startAt + ev.startSec, ev.durSec); });
       setPlaying(true);
       var lastShown = null;
 

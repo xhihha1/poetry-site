@@ -1,16 +1,13 @@
 // Plays a song saved by the 簡譜 editors (jianpu/{book}/{book}_{NNN}.json).
 // Only the JSON's `measures` field is used: each note already carries its
-// total duration (dots, "-" and ties merged), so no notation parsing is needed.
+// total duration (dots, "-" and ties merged), so no notation parsing is needed. A note after a
+// key change also carries its own `key`. The sound itself is script/pianoVoice.js.
 var jianpuPlayer = (function () {
-  var KEY_TO_MIDI = {
-    C: 60, Db: 61, D: 62, Eb: 63, E: 64, F: 65,
-    'F#': 66, Gb: 66, G: 67, Ab: 68, A: 69, Bb: 70, B: 71
-  };
   var DEGREE_SEMITONE = { 1: 0, 2: 2, 3: 4, 4: 5, 5: 7, 6: 9, 7: 11 };
   var INTRO_MEASURES = 2;
 
   var audioCtx = null;
-  var oscillators = [];
+  var piano = null;
   var endTimer = null;
   var noteTimers = [];
   var onEnd = null;
@@ -28,7 +25,7 @@ var jianpuPlayer = (function () {
   }
 
   function midiOf(song, note) {
-    var root = KEY_TO_MIDI[song.key] != null ? KEY_TO_MIDI[song.key] : 60;
+    var root = jianpuRoadmap.keyRoot(note.key || song.key);
     var acc = note.acc === '#' ? 1 : note.acc === 'b' ? -1 : 0;
     return root + (DEGREE_SEMITONE[note.n] || 0) + acc + 12 * (note.oct || 0);
   }
@@ -38,27 +35,8 @@ var jianpuPlayer = (function () {
     return (60 / (song.tempo || 72)) * (den / 4);
   }
 
-  function tone(midi, t0, dur) {
-    var osc = audioCtx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
-    var gain = audioCtx.createGain();
-    dur = Math.max(dur, 0.05);
-    var attack = 0.015;
-    var release = Math.min(0.08, dur * 0.3);
-    gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.5, t0 + attack);
-    gain.gain.setValueAtTime(0.5, Math.max(t0 + attack, t0 + dur - release));
-    gain.gain.linearRampToValueAtTime(0.0001, t0 + dur - 0.004);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
-    oscillators.push(osc);
-  }
-
   function stop() {
-    oscillators.forEach(function (o) { try { o.stop(); } catch (e) { /* already stopped */ } });
-    oscillators = [];
+    if (piano) piano.stop();
     clearTimeout(endTimer);
     noteTimers.forEach(clearTimeout);
     noteTimers = [];
@@ -74,32 +52,45 @@ var jianpuPlayer = (function () {
   function play(song, options) {
     options = options || {};
     stop();
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      piano = pianoVoice.create(audioCtx);
+    }
     if (audioCtx.state === 'suspended') audioCtx.resume();
 
     var qsec = quarterSeconds(song);
-    var t = audioCtx.currentTime + 0.05;
     var measures = song.measures;
+    var shift = pianoVoice.octaveShift([].concat.apply([], measures).filter(function (n) { return n.n; })
+      .map(function (n) { return { midi: midiOf(song, n), dur: n.dur }; }));
+    var queue = [];   // [midi, start, seconds]
+    var marks = [];   // [note index, start]
     if (options.intro) {
       var primer = 0.4 * qsec;
-      tone(midiOf(song, { n: 1 }), t, primer);
-      t += primer + 0.15;
+      queue.push([midiOf(song, { n: 1 }) + shift, 0, primer]);
       measures = measures.slice(0, INTRO_MEASURES);
     }
+    var t = options.intro ? primer + 0.15 : 0;
     var index = 0;
     var startIndex = options.startIndex || 0;
-    var startTime = audioCtx.currentTime;
     measures.forEach(function (m) {
       m.forEach(function (note) {
         var i = index++;
         if (i < startIndex) return;
         var dur = note.dur * qsec;
-        if (note.n !== 0) tone(midiOf(song, note), t, dur);
+        if (note.n !== 0) queue.push([midiOf(song, note) + shift, t, dur]);
         if (options.onNote) {
-          noteTimers.push(setTimeout(function () { options.onNote(i); }, Math.max(0, (t - startTime) * 1000)));
+          marks.push([i, t]);
         }
         t += dur;
       });
+    });
+
+    // the first time a key is needed its sound is computed, so start the clock after that
+    pianoVoice.prepare(queue.map(function (q) { return q[0]; }));
+    var t0 = audioCtx.currentTime + 0.08;
+    queue.forEach(function (q) { piano.play(q[0], t0 + q[1], q[2]); });
+    marks.forEach(function (m) {
+      noteTimers.push(setTimeout(function () { options.onNote(m[0]); }, (t0 + m[1] - audioCtx.currentTime) * 1000));
     });
 
     onEnd = options.onEnd || null;
@@ -108,7 +99,7 @@ var jianpuPlayer = (function () {
       onEnd = null;
       stop();
       if (cb) cb(true);
-    }, (t - audioCtx.currentTime) * 1000 + 100);
+    }, (t0 + t - audioCtx.currentTime) * 1000 + 350);
   }
 
   return { songUrl: songUrl, load: load, play: play, stop: stop };

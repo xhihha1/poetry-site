@@ -5,14 +5,29 @@
 //   [1. … :| [2. … ]   endings; [1.2. is allowed; an ending stops at :| ] || |: or the next [
 //   |: [3. …       an ending may itself begin a part that is repeated
 //   Fine … D.C.    at D.C. go back to the start and stop at Fine (repeats not taken again)
+//   Segno … D.S.   at D.S. go back to Segno instead (then to Fine, or on to the end)
+//   1=F            key change from here on; 1=F' / 1=F, put it an octave higher / lower
 //   {2_ 1_ 2_}     triplet: the notes inside last 2/3 of what they show
 var jianpuRoadmap = (function () {
+  var KEY_TO_MIDI = {
+    C: 60, Db: 61, D: 62, Eb: 63, E: 64, F: 65,
+    'F#': 66, Gb: 66, G: 67, Ab: 68, A: 69, Bb: 70, B: 71
+  };
+
+  // 'F' -> 65, "F'" -> 77
+  function keyRoot(key) {
+    var m = /^([A-G][#b]?)([',]*)$/.exec(key || '');
+    var root = m && KEY_TO_MIDI[m[1]] != null ? KEY_TO_MIDI[m[1]] : 60;
+    return root + (m ? 12 * (m[2].split("'").length - m[2].split(',').length) : 0);
+  }
+
   function tokenize(line) {
     return line.replace(/:\|:/g, ':| |:').replace(/\|\|:/g, '|:')
       .replace(/(:\|\|?|\|:|\|\|?|\[(?:\d\.?)+|\])/g, ' $1 ').trim().split(/\s+/).filter(Boolean);
   }
 
-  // 'bar' | 'final' | 'start' | 'end' | 'ending' | 'close' | 'fine' | 'dc', or null for notes etc.
+  // 'bar' | 'final' | 'start' | 'end' | 'ending' | 'close' | 'fine' | 'dc' | 'ds' | 'segno' | 'key',
+  // or null for notes etc.
   function markKind(tok) {
     if (tok === '|') return 'bar';
     if (tok === '||') return 'final';
@@ -22,6 +37,9 @@ var jianpuRoadmap = (function () {
     if (tok === ']') return 'close';
     if (/^fine$/i.test(tok)) return 'fine';
     if (/^d\.?c\.?$/i.test(tok)) return 'dc';
+    if (/^d\.?s\.?$/i.test(tok)) return 'ds';
+    if (/^segno$/i.test(tok)) return 'segno';
+    if (/^1=[A-G][#b]?[',]*$/.test(tok)) return 'key';
     return null;
   }
 
@@ -38,16 +56,17 @@ var jianpuRoadmap = (function () {
   // rows: token arrays, one per line of music. Returns for each row its measures:
   //   { tokens: [{tok, ti}], marks: [{tok, ti, kind}], all: both in order,
   //     bar: kind that closed it or null, start, end, endings: [numbers]|null,
-  //     endingStart, endingEnd, fine, dc }
+  //     endingStart, endingEnd, fine, dc, ds (dc is set too), segno, key: in force or null, keyStart }
   function scan(rows) {
-    var start = false, ending = null, first = false, last = null;
+    var start = false, ending = null, first = false, segno = false, key = null, keyStart = false, last = null;
     return rows.map(function (toks) {
       var ms = [], cur = null, pending = [];
       function open() {
         cur = { tokens: [], all: pending, bar: null, start: start, end: false, endings: ending,
-          endingStart: first, endingEnd: false, fine: false, dc: false };
+          endingStart: first, endingEnd: false, fine: false, dc: false, ds: false,
+          segno: segno, key: key, keyStart: keyStart };
         pending = [];
-        start = first = false;
+        start = first = segno = keyStart = false;
         ms.push(cur);
         last = cur;
       }
@@ -59,10 +78,12 @@ var jianpuRoadmap = (function () {
           cur.all.push(it);
           return;
         }
-        if (kind === 'start' || kind === 'ending') {
+        if (kind === 'start' || kind === 'ending' || kind === 'segno' || kind === 'key') {
           if (cur) { cur.bar = 'split'; cur = null; }  // no barline of its own here
           pending.push(it);
-          if (kind === 'start') { start = true; ending = null; }
+          if (kind === 'segno') segno = true;
+          else if (kind === 'key') { key = tok.slice(2); keyStart = true; }
+          else if (kind === 'start') { start = true; ending = null; }
           else { ending = tok.match(/\d/g).map(Number); first = true; }
           return;
         }
@@ -71,6 +92,7 @@ var jianpuRoadmap = (function () {
         if (cur || ms.length && !pending.length) ms[ms.length - 1].all.push(it);
         else pending.push(it);
         if (kind === 'fine' || kind === 'dc') { if (m) m[kind] = true; return; }
+        if (kind === 'ds') { if (m) m.dc = m.ds = true; return; }
         if (kind === 'close') { if (m) m.endingEnd = true; ending = null; return; }
         if (m && cur) m.bar = kind;
         if (m && !cur && kind !== 'bar') m.bar = kind;
@@ -86,10 +108,10 @@ var jianpuRoadmap = (function () {
     });
   }
 
-  // A measure cut in two by a repeat sign or an ending may be short of beats.
+  // A measure cut in two by a repeat sign, an ending, a Segno or a key change may be short of beats.
   function cutByRepeat(ms, i) {
     var m = ms[i], next = ms[i + 1], prev = ms[i - 1];
-    return !!(m.start || m.end || m.endingStart || m.endingEnd || prev && (prev.end || prev.endingEnd) ||
+    return !!(m.segno || m.ds || m.keyStart || next && (next.segno || next.keyStart) || m.start || m.end || m.endingStart || m.endingEnd || prev && (prev.end || prev.endingEnd) ||
       next && (next.start || next.endingStart));
   }
 
@@ -143,6 +165,10 @@ var jianpuRoadmap = (function () {
       if (dc && m.fine) break;
       if (m.dc && !dc) {
         dc = true;
+        if (m.ds) {
+          for (i = ms.length - 1; i > 0 && !ms[i].segno;) i--;
+          continue;
+        }
         // a pickup is not sung again when this measure already holds it
         i = ms[1] && beats(ms[0]) < beats(ms[1]) && beats(m) >= beats(ms[1]) ? 1 : 0;
         continue;
@@ -185,7 +211,7 @@ var jianpuRoadmap = (function () {
           return;
         }
         last = { cell: c, cells: [c], n: c.kind === 'note' ? c.n : 0, acc: c.acc || null, oct: c.oct || 0,
-          dot: !!c.dot, dur: c.dur, index: o.index, pass: o.pass };
+          dot: !!c.dot, dur: c.dur, index: o.index, pass: o.pass, key: ms[o.index].key || null };
         group.push(last);
       });
       return group;
@@ -196,12 +222,14 @@ var jianpuRoadmap = (function () {
   function exportMeasures(ms) {
     return sequence(ms).map(function (g) {
       return g.map(function (p) {
-        return { n: p.n, oct: p.oct, acc: p.acc, dur: Math.round(p.dur * 1e6) / 1e6, dot: p.dot };
+        var note = { n: p.n, oct: p.oct, acc: p.acc, dur: Math.round(p.dur * 1e6) / 1e6, dot: p.dot };
+        if (p.key) note.key = p.key;
+        return note;
       });
     });
   }
 
-  return { tokenize: tokenize, markKind: markKind, strip: strip, scan: scan, order: order, cutByRepeat: cutByRepeat,
+  return { keyRoot: keyRoot, tokenize: tokenize, markKind: markKind, strip: strip, scan: scan, order: order, cutByRepeat: cutByRepeat,
     sequence: sequence, openingRepeat: openingRepeat, exportMeasures: exportMeasures };
 })();
 

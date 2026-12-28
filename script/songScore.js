@@ -157,7 +157,7 @@ var songScore = (function () {
         g.forEach(function (p) {
           var note = score.notes[p.cell.note.index];
           var occ = seen[note.index] = (seen[note.index] || 0) + 1;
-          var item = { n: p.n, acc: p.acc, oct: p.oct, dot: p.dot, dur: p.dur, index: note.index, pass: p.pass, occ: occ - 1, measure: p.index };
+          var item = { n: p.n, acc: p.acc, oct: p.oct, dot: p.dot, dur: p.dur, key: p.key, index: note.index, pass: p.pass, occ: occ - 1, measure: p.index };
           if (note.slot !== undefined && !p.cell.tied) item.sung = total++;
           counted.push(item);
         });
@@ -310,7 +310,8 @@ var songScore = (function () {
         var mEl = document.createElement('div');
         mEl.className = 'sc-measure' + (m.start ? ' sc-start' : '') + (m.end ? ' sc-end' : '') +
           (m.bar === 'final' ? ' sc-final' : m.bar === 'split' ? ' sc-split' : '') + (m.endings ? ' sc-ending' : '') + (m.endingStart ? ' sc-ending-first' : '');
-        var above = (m.endingStart ? m.endings.join('.') + '.' : '') + (m.fine ? ' Fine' : '') + (m.dc ? ' D.C.' : '');
+        var above = (m.endingStart ? m.endings.join('.') + '.' : '') + (m.segno ? ' Segno' : '') + (m.keyStart ? ' 1=' + m.key.replace('b', '♭').replace('#', '♯').replace(/[',]/g, '') : '') +
+          (m.fine ? ' Fine' : '') + (m.ds ? ' D.S.' : m.dc ? ' D.C.' : '');
         if (above) {
           var mark = document.createElement('span');
           mark.className = 'sc-mark';

@@ -104,8 +104,8 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   panel in `index.html`, not integrated with the tab shell).
 - `jianpu-editor.html` (desktop, text-syntax editor) and `jianpu-mobile.html` (phone, tap-to-edit
   keypad) — standalone 簡譜 editors, spec in `SPEC.md`. Both are self-contained except for
-  `script/jianpuRoadmap.js` (parsing, SVG
-  rendering, Web Audio playback inline) and share the localStorage key `jianpu-editor:source-v1`
+  `script/jianpuRoadmap.js` and `script/pianoVoice.js` (parsing, SVG
+  rendering, playback inline) and share the localStorage key `jianpu-editor:source-v1`
   and JSON export format, so they edit the same song. Reached from the ☰ menu (`#more-menu`) in
   `index.html`'s tab bar.
 - `jianpu/{book}/{book}_{NNN}.json` — song library of editor exports, named like the song images
@@ -118,7 +118,7 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   numpy/scipy/pillow; prints ✓ when beats and syllable counts check out) writes note text, and
   `tools/build_jianpu.mjs` turns the songs listed in `tools/jianpu_headers.json` (key, time, tempo,
   checked by eye) into JSON without overwriting existing files (`jianpu_fixes.json`: book misprints). Low/high octave dots are not
-  covered by its checks. D.S. and key changes are not supported (leave those songs out). Triplets, repeats, endings and D.C.
+  covered by its checks. Triplets, repeats, endings, D.C., Segno/D.S. and key changes (`1=F`)
   are written in the editors' syntax (SPEC.md §4.3). Double dots (`..`) are not supported either: write `1'. ~ 1'__`. `jianpu_fixes.json` also holds slurs the
   book leaves out inside triplets; `checkedByEye` in `build_jianpu.mjs` lists songs whose
   lyrics text can't confirm the note count. Books X and L have no lyrics text at all: their titles
@@ -126,7 +126,10 @@ and in `script/newTestament.js`/`bible.html` — keep them in sync if books are 
   same song in another key or language; same for the Capo pages of N), and `align_check` in the
   OCR compares each note with the characters printed under it instead. Where lyrics sit tight
   under the notes, the top of a character can pass for a low octave dot: look at those by eye.
-- `script/jianpuRoadmap.js` — playing order of repeats, endings, Fine/D.C., triplets and ties
+- `script/pianoVoice.js` — the piano sound of 簡譜 playback (synthesised, no samples), shared by
+  `jianpuPlayer.js` and both editors; also moves a song an octave when its notes lie too high.
+  Echo songs with two printed voices (e.g. B_0107, B_0815) hold only the leading voice.
+- `script/jianpuRoadmap.js` — playing order of repeats, endings, Fine/D.C./D.S., key changes, triplets and ties
   (pure, runs under node). Shared by `script/songScore.js`, both editors and `build_jianpu.mjs`;
   the JSON's `measures` have repeats written out, so `jianpuPlayer.js` knows nothing of them.
 - Lyrics: a song JSON's `source` may contain lyric lines `w1: …`, `w2: …` (one per verse). The

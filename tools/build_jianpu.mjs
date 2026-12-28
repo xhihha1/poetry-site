@@ -49,7 +49,9 @@ const checkedByEye = new Set(['D_068', 'D_331', 'D_735', 'N_028', 'N_042', 'N_04
   'N_006', 'N_011', 'N_015', 'N_017', 'N_061', 'N_066', 'N_111', 'N_127', 'N_129',
   // counted against the image: the text has part labels, an extra character, or the repeat written out
   'B_0104', 'B_0109', 'B_0243', 'B_0812', 'B_0313', 'B_0314', 'B_0423', 'B_0428', 'B_0456',
-  'B_0468', 'B_0513', 'B_0527', 'B_0827', 'B_0926', 'D_027', 'D_712', 'N_072']);
+  'B_0468', 'B_0513', 'B_0527', 'B_0827', 'B_0926', 'D_027', 'D_712', 'N_072',
+  // same; echo songs (two voices) hold the leading voice only, D.S. repeats are not in the text
+  'B_0235', 'B_0308', 'B_0343', 'B_0601', 'B_0628', 'B_0815', 'B_0857', 'N_008', 'N_052']);
 
 let written = 0, bad = 0, kept = 0;
 const plain = [];

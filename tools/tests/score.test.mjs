@@ -136,7 +136,9 @@ try {
 
   // 7. a different song without JSON: score removed
   const other = await evaluate(`
+    const load = jianpuPlayer.load; jianpuPlayer.load = () => Promise.resolve(null);  // every song has a file now
     toKeyboardPage(); addNumber(1); addNumber(7); addNumber(0); await submitInput(); await new Promise(r => setTimeout(r, 400));
+    jianpuPlayer.load = load;
     return { score: !!document.getElementById('song-score'), imgs: document.querySelectorAll('#book-song img').length };`);
   check('other song: no score', !other.score && other.imgs >= 1, other);
 

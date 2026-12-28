@@ -264,6 +264,7 @@
 
   <div id="dropHint">放開滑鼠以匯入 JSON</div>
 
+  <script src="./script/pianoVoice.js"></script>
   <script src="./script/jianpuRoadmap.js"></script>
   <script>
   (function () {
@@ -505,13 +506,11 @@
     // Pitch / timing helpers
     // ---------------------------------------------------------------------
 
-    function noteMidi(header, transpose, n, acc, oct) {
-      var root = KEY_TO_MIDI[header.key] != null ? KEY_TO_MIDI[header.key] : 60;
+    function noteMidi(header, transpose, n, acc, oct, key) {
+      var root = jianpuRoadmap.keyRoot(key || header.key);
       var accOffset = acc === '#' ? 1 : acc === 'b' ? -1 : 0;
       return root + (DEGREE_SEMITONE[n] || 0) + accOffset + 12 * oct + transpose;
     }
-
-    function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 
     function actualKeyName(header, transpose) {
       var root = KEY_TO_MIDI[header.key] != null ? KEY_TO_MIDI[header.key] : 60;
@@ -538,7 +537,7 @@
             events.push({
               startSec: t * qsec,
               durSec: p.dur * qsec,
-              midi: noteMidi(header, transpose, p.n, p.acc, p.oct),
+              midi: noteMidi(header, transpose, p.n, p.acc, p.oct, p.key),
               ids: p.cells.map(function (nt) { return nt._displayId; }).filter(Boolean)
             });
           }
@@ -718,7 +717,7 @@
           bar(b.x);
         }
       });
-      // |: , ending brackets, Fine and D.C.
+      // |: , ending brackets, Segno, key changes, Fine, D.C. and D.S.
       row.measures.forEach(function (m, i) {
         if (m.start) { bar(m.x - 12, true); bar(m.x - 8); dots(m.x - 3); }
         if (m.endings) {
@@ -728,7 +727,9 @@
           svg.appendChild(svgEl('path', { d: 'M ' + m.x + ' ' + (m.endingStart ? 14 : 6) + ' V 6 H ' + to + (on || !m.end ? '' : ' V 14'), class: 'mark-line' }));
           if (m.endingStart) markText(svg, m.endings.join('.') + '.', m.x + 4, 18, 'start');
         }
-        var words = (m.fine ? 'Fine ' : '') + (m.dc ? 'D.C.' : '');
+        var words = (m.fine ? 'Fine ' : '') + (m.ds ? 'D.S.' : m.dc ? 'D.C.' : '');
+        var opening = (m.segno ? 'Segno ' : '') + (m.keyStart ? '1=' + m.key : '');
+        if (opening) markText(svg, opening.trim(), m.x, ROW_H - 2, 'start');
         if (words) markText(svg, words.trim(), m.endX + 2, ROW_H - 2, 'end');
       });
 
@@ -819,7 +820,7 @@
     // ---------------------------------------------------------------------
 
     var audioCtx = null;
-    var activeOscillators = [];
+    var piano = null;
     var rafHandle = null;
     var playStartCtxTime = 0;
     var activeEvents = [];
@@ -829,40 +830,18 @@
       if (!audioCtx) {
         var Ctx = window.AudioContext || window.webkitAudioContext;
         audioCtx = new Ctx();
+        piano = pianoVoice.create(audioCtx);
       }
       if (audioCtx.state === 'suspended') audioCtx.resume();
       return audioCtx;
     }
 
     function stopPlayback() {
-      activeOscillators.forEach(function (o) { try { o.stop(); } catch (e) {} });
-      activeOscillators = [];
+      if (piano) piano.stop();
       if (rafHandle) { cancelAnimationFrame(rafHandle); rafHandle = null; }
       document.querySelectorAll('.note-digit.playing').forEach(function (el) { el.classList.remove('playing'); });
       isPlaying = false;
       updatePlayButton();
-    }
-
-    function scheduleEvents(ctx, events, startAt) {
-      events.forEach(function (ev) {
-        if (ev.midi == null) return;
-        var osc = ctx.createOscillator();
-        osc.type = 'triangle';
-        osc.frequency.value = midiToFreq(ev.midi);
-        var gain = ctx.createGain();
-        var t0 = startAt + ev.startSec;
-        var dur = Math.max(ev.durSec, 0.05);
-        var attack = 0.015;
-        var release = Math.min(0.08, dur * 0.3);
-        gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime(0.5, t0 + attack);
-        gain.gain.setValueAtTime(0.5, Math.max(t0 + attack, t0 + dur - release));
-        gain.gain.linearRampToValueAtTime(0.0001, t0 + dur - 0.004);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(t0);
-        osc.stop(t0 + dur + 0.02);
-        activeOscillators.push(osc);
-      });
     }
 
     function highlightLoop(ctx, events, startAt) {
@@ -888,12 +867,20 @@
       }
     }
 
+    // One octave for the whole song, also when only a line is played.
+    function songShift() {
+      return pianoVoice.octaveShift(buildEvents(current.header, transposeVal, 0, current.rows)
+        .map(function (ev) { return { midi: ev.midi, dur: ev.durSec }; }));
+    }
+
     function playEvents(events) {
       stopPlayback();
       if (!events.length) return;
       var ctx = ensureAudio();
-      var startAt = ctx.currentTime + 0.05;
-      scheduleEvents(ctx, events, startAt);
+      var shift = songShift();
+      pianoVoice.prepare(events.map(function (ev) { return ev.midi + shift; }));
+      var startAt = ctx.currentTime + 0.08;
+      events.forEach(function (ev) { piano.play(ev.midi + shift, startAt + ev.startSec, ev.durSec); });
       isPlaying = true;
       updatePlayButton();
       highlightLoop(ctx, events, startAt);
